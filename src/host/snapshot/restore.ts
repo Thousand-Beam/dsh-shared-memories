@@ -365,6 +365,11 @@ export class ReplayApplier {
                 num(record.at) ?? Date.now(),
               ],
             )
+            // 重新挂载 = 新的一生：撤掉墓碑，否则换机重放后本机永远不许再挂它。
+            this.#run(
+              `DELETE FROM skill_tombstone WHERE workspace_id = ? AND agent_id = ? AND skill_id = ?`,
+              [workspaceId, agentId, skillId],
+            )
             stats.skills++
             break
           }
@@ -384,6 +389,14 @@ export class ReplayApplier {
               `DELETE FROM agent_skill WHERE workspace_id = ? AND agent_id = ? AND skill_id = ?`,
               [workspaceId, agentId, skillId],
             )
+            // 删除留痕（v0.6.7，S6）：只删有效行 = 抹掉"曾经挂过"的证据，
+            // 之后任何还带着它的旧快照都能把它插回来。墓碑按事件时间盖章。
+            this.#run(
+              `INSERT INTO skill_tombstone (workspace_id, agent_id, skill_id, at) VALUES (?,?,?,?)
+               ON CONFLICT(workspace_id, agent_id, skill_id) DO UPDATE SET
+                 at = MAX(skill_tombstone.at, excluded.at)`,
+              [workspaceId, agentId, skillId, num(record.at) ?? Date.now()],
+            )
             stats.skills++
             break
           }
@@ -400,6 +413,13 @@ export class ReplayApplier {
             for (const key of [bindAid, str(record.personaId)]) {
               if (key && isPurged(bindWs, key, bindLc)) {
                 purged.delete(`${bindWs}\u0000${key}`)
+              }
+              // 重建 = 墓碑作废，否则回灌会一直拿"销毁时刻"挡住重建后的状态。
+              if (key) {
+                this.#run(
+                  `DELETE FROM agent_tombstone WHERE workspace_id = ? AND agent_id = ?`,
+                  [bindWs, key],
+                )
               }
             }
             // 会话 → 人格 绑定：这一条掉了，新会话在恢复后的机器上又变成"新人格"，
@@ -587,6 +607,15 @@ export class ReplayApplier {
             // persona.bind 撤销。用当前 purge 的 lc（不是"最大 lc"预扫），配合状态机
             // 式 isPurged 判断，支持「销毁 → 同名重建 → 再销毁」的完整生命周期。
             purged.set(`${workspaceId}\u0000${agentId}`, num(record.lc) ?? 0)
+            // 落库一份（v0.6.7，外部报告 S5）：内存里的 purged 只约束重放本身，
+            // 四条状态回灌拿不到它。墓碑落库后，回灌才能判"这份快照是销毁之前拍的"。
+            this.#run(
+              `INSERT INTO agent_tombstone (workspace_id, agent_id, at, lc) VALUES (?,?,?,?)
+               ON CONFLICT(workspace_id, agent_id) DO UPDATE SET
+                 at = MAX(agent_tombstone.at, excluded.at),
+                 lc = MAX(agent_tombstone.lc, excluded.lc)`,
+              [workspaceId, agentId, num(record.at) ?? Date.now(), num(record.lc) ?? 0],
+            )
             this.#run(
               'DELETE FROM memory_version WHERE entity_id IN (SELECT entity_id FROM memory_entity WHERE workspace_id = ? AND agent_id = ?)',
               [workspaceId, agentId],
@@ -997,6 +1026,7 @@ export class RestoreEngine {
       root: this.#root,
       onWarn: this.#onWarn,
       capturedAt: verified.createdAt,
+      purgedAt: (ws, aid) => this.#purgeAt(ws, aid),
     })
     if (personas.agents > 0) {
       this.#onWarn(`人格回灌：${personas.agents} 个 Agent / ${personas.personas} 条工作区人格`)
@@ -1011,9 +1041,6 @@ export class RestoreEngine {
       onWarn: this.#onWarn,
       capturedAt: verified.createdAt,
     })
-    if (skills.present) {
-      this.#onWarn(`技能回灌：${skills.agents} 个 Agent / ${skills.bindings} 条绑定`)
-    }
 
     // 用户画像回灌：走 state/user-profile.json。同样是对齐语义——
     // 文件里有的工作区照抄，没有的工作区保持本机现状（老快照不许清空画像）。
@@ -1035,9 +1062,16 @@ export class RestoreEngine {
       root: this.#root,
       onWarn: this.#onWarn,
       capturedAt: verified.createdAt,
+      purgedAt: (ws, aid) => this.#purgeAt(ws, aid),
     })
     if (identities.present) {
       this.#onWarn(`身份绑定回灌：${identities.identities} 个会话`)
+    }
+    const skippedCold = personas.skipped + skills.skipped + identities.skipped
+    if (skippedCold > 0) {
+      // 守卫拒绝是静默的，但"静默"不等于"不可见"：打一行总数，
+      // 出事时能靠日志确认是守卫拦下的，而不是数据丢了（v0.6.7，S4）。
+      this.#onWarn(`回灌跳过 ${skippedCold} 行：快照早于销毁墓碑或本机更新，已保留本机数据`)
     }
 
     await this.#journal.open()
@@ -1084,13 +1118,14 @@ export class RestoreEngine {
     // 回灌的时间守卫必须用"快照自己的时刻"，不能用现在：上一行刚把 journal 全量重放完，
     // 本地行可能已经比快照新，用 now 当守卫会让旧快照把新数据打回去（守卫恒真）。
     const snapshotAt = await this.#latestSnapshotCreatedAt()
-    await rehydratePersonaFromRepo({
+    const syncedPersonas = await rehydratePersonaFromRepo({
       db: this.#db,
       root: this.#root,
       onWarn: this.#onWarn,
       capturedAt: snapshotAt,
+      purgedAt: (ws, aid) => this.#purgeAt(ws, aid),
     })
-    await rehydrateSkillsFromRepo({
+    const syncedSkills = await rehydrateSkillsFromRepo({
       db: this.#db,
       root: this.#root,
       onWarn: this.#onWarn,
@@ -1102,12 +1137,17 @@ export class RestoreEngine {
       onWarn: this.#onWarn,
       capturedAt: snapshotAt,
     })
-    await rehydratePersonaIdentitiesFromRepo({
+    const syncedIdentities = await rehydratePersonaIdentitiesFromRepo({
       db: this.#db,
       root: this.#root,
       onWarn: this.#onWarn,
       capturedAt: snapshotAt,
+      purgedAt: (ws, aid) => this.#purgeAt(ws, aid),
     })
+    const skippedSync = syncedPersonas.skipped + syncedSkills.skipped + syncedIdentities.skipped
+    if (skippedSync > 0) {
+      this.#onWarn(`回灌跳过 ${skippedSync} 行：快照早于销毁墓碑或本机更新，已保留本机数据`)
+    }
     // 关键：pull 回远端记录后必须 realignClock 对齐 lc 水位（open() 在已加载时直接
     // return，不会重对齐）。否则本设备接下来写的新事件 lc 低于远端，readMerged 排序时
     // 被排到远端之前 → 跨设备乱序/复活。
@@ -1409,6 +1449,26 @@ export class RestoreEngine {
       // 读不到就让调用方退回本机时钟：宁可这次守卫偏松，也不要因为读 manifest
       // 失败把整个 sync 打成异常。
       this.#onWarn(`读取快照捕获时刻失败（回灌按本机时钟判断，可能偏松）：${describe(error)}`)
+      return undefined
+    }
+  }
+
+  /**
+   * 销毁墓碑查询（v0.6.7）：这个 agent 最后一次被 purge 的墙钟时刻。
+   *
+   * 只读一张小表，四条回灌各问一次，代价可以忽略。读不到就当没有墓碑——
+   * 宁可少拦一条旧绑定，也不要因为查表失败把整次恢复打成异常。
+   */
+  #purgeAt(workspaceId: string, agentId: string): number | undefined {
+    try {
+      const row = this.#db.one<{ at: number }>(
+        `SELECT at FROM agent_tombstone WHERE workspace_id = ? AND agent_id = ?`,
+        [workspaceId, agentId],
+      )
+      if (!row) return undefined
+      const at = Number(row.at)
+      return Number.isFinite(at) ? at : undefined
+    } catch {
       return undefined
     }
   }

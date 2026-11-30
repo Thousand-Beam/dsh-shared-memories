@@ -87,6 +87,9 @@ export class SkillRegistry {
       updatedAt: this.#clock(),
     }
     this.#writeRow(scope, binding)
+    // 重新挂载 = 新的一生：清掉墓碑，否则旧快照里"删除更晚"的判断会把这次挂载
+    // 连同后续回灌一起拒掉。
+    this.#dropTombstone(scope, binding.skillId)
     await this.#append({
       op: 'skill.bind',
       at: binding.updatedAt ?? this.#clock(),
@@ -111,13 +114,16 @@ export class SkillRegistry {
       [scope.workspaceId, scope.agentId, normalized],
     )
     if (!before) return false
+    const at = this.#clock()
     this.#db.run(
       `DELETE FROM agent_skill WHERE workspace_id = ? AND agent_id = ? AND skill_id = ?`,
       [scope.workspaceId, scope.agentId, normalized],
     )
+    // 删除留痕：不留碑的话，任何一份还带着它的旧快照都能把它插回来。
+    this.#bury(scope, normalized, at)
     await this.#append({
       op: 'skill.unbind',
-      at: this.#clock(),
+      at,
       workspaceId: scope.workspaceId,
       agentId: scope.agentId,
       skillId: normalized,
@@ -149,31 +155,53 @@ export class SkillRegistry {
     bindings: readonly SkillBindInput[],
     by: SkillGrantSource = 'snapshot',
     capturedAt?: number,
-  ): Promise<number> {
+  ): Promise<{ written: number; skipped: number }> {
     assertScope(scope, 'SkillRegistry.replaceAll')
     const desired = normalizeBindings(bindings)
     const existing = readSkillBindings(this.#db, scope)
     const at = capturedAt ?? this.#clock()
-    if (existing.length > 0) {
-      const newestLocal = Math.max(...existing.map((binding) => binding.updatedAt ?? 0))
-      if (newestLocal > at) return 0
-    }
+    const tombstones = readSkillTombstones(this.#db, scope)
+    const localById = new Map(existing.map((binding) => [binding.skillId, binding]))
     const desiredIds = new Set(desired.map((binding) => binding.skillId))
     let written = 0
+    let skipped = 0
+    // 逐条守卫，不再"整块跳过"（v0.6.7，外部报告 S1）：本机一条新记录不该
+    // 挡住同批其它技能的合法更新。两种拒绝各管一件事：
+    //   · 本机这一行比快照新   → 快照不知道它，不许覆盖；
+    //   · 墓碑比快照新         → 快照里还有它，但那是删之前的事，不许复活（S6）。
     for (const binding of desired) {
+      const local = localById.get(binding.skillId)
+      if (local && (local.updatedAt ?? 0) > at) {
+        skipped++
+        continue
+      }
+      const deadAt = tombstones.get(binding.skillId)
+      if (deadAt !== undefined && deadAt > at) {
+        skipped++
+        continue
+      }
       this.#writeRow(scope, { ...binding, grantedBy: by, updatedAt: at })
+      if (deadAt !== undefined) this.#dropTombstone(scope, binding.skillId)
       written++
     }
     for (const stale of existing) {
       if (desiredIds.has(stale.skillId)) continue
+      // 本机这一行比快照新：快照里没有它只说明快照旧，不说明它该被删。
+      if ((stale.updatedAt ?? 0) > at) {
+        skipped++
+        continue
+      }
       this.#db.run(
         `DELETE FROM agent_skill WHERE workspace_id = ? AND agent_id = ? AND skill_id = ?`,
         [scope.workspaceId, scope.agentId, stale.skillId],
       )
+      // 快照在 `at` 这一刻已经不含它 → 死亡时刻记 `at`（不是 now）。记 now 会让
+      // "同一份快照重放两次"的时间线错乱，也会把墓碑抬到未来。
+      this.#bury(scope, stale.skillId, at)
     }
     // 回灌是"从快照恢复"，不再往 journal 里写一条：journal 里本来就有对应的
     // skill.bind / skill.unbind，重复写会让历史无限膨胀。
-    return written
+    return { written, skipped }
   }
 
   /**
@@ -252,6 +280,24 @@ export class SkillRegistry {
     )
   }
 
+  /** 记一座墓碑：同一技能多次死亡取最晚那次（早的死亡不覆盖晚的）。 */
+  #bury(scope: Scope, skillId: string, at: number): void {
+    this.#db.run(
+      `INSERT INTO skill_tombstone (workspace_id, agent_id, skill_id, at) VALUES (?,?,?,?)
+       ON CONFLICT(workspace_id, agent_id, skill_id) DO UPDATE SET
+         at = MAX(skill_tombstone.at, excluded.at)`,
+      [scope.workspaceId, scope.agentId, skillId, at],
+    )
+  }
+
+  /** 复活（重新挂载）：墓碑必须跟着消失，否则之后每次回灌都被自己挡下。 */
+  #dropTombstone(scope: Scope, skillId: string): void {
+    this.#db.run(
+      `DELETE FROM skill_tombstone WHERE workspace_id = ? AND agent_id = ? AND skill_id = ?`,
+      [scope.workspaceId, scope.agentId, skillId],
+    )
+  }
+
   async #append(input: Record<string, unknown> & { op: string }): Promise<void> {
     if (!this.#journal) return
     try {
@@ -318,6 +364,26 @@ export function countSkills(db: SqlDriver, scope: Scope): number {
 
 function toGrantSource(raw: string): SkillGrantSource {
   return raw === 'agent' || raw === 'snapshot' ? raw : 'user'
+}
+
+/**
+ * 读墓碑：skillId → 死亡时刻。
+ *
+ * 老库（v0.6.6 及以前建的）没有这张表，`db.all` 会抛 —— 当成"没有墓碑"处理，
+ * 不能因为一次查不到就把整条回灌路径打死。
+ */
+export function readSkillTombstones(db: SqlDriver, scope: Scope): Map<string, number> {
+  const out = new Map<string, number>()
+  try {
+    const rows = db.all<{ skill_id: string; at: number }>(
+      `SELECT skill_id, at FROM skill_tombstone WHERE workspace_id = ? AND agent_id = ?`,
+      [scope.workspaceId, scope.agentId],
+    )
+    for (const row of rows) out.set(row.skill_id, Number(row.at))
+  } catch {
+    /* 表还没建：当作没有墓碑 */
+  }
+  return out
 }
 
 function describe(error: unknown): string {

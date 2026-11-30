@@ -122,7 +122,7 @@ test('replaceAll 是对齐不是叠加：清单外的被删掉', async (t) => {
   await registry.bind(lead, { skillId: 'code-exec' })
   await registry.bind(lead, { skillId: 'web-search' })
 
-  const written = await registry.replaceAll(lead, [{ skillId: 'web-search', enabled: false }], 'snapshot')
+  const { written } = await registry.replaceAll(lead, [{ skillId: 'web-search', enabled: false }], 'snapshot')
   assert.equal(written, 1)
   const after = readSkillBindings(db, lead)
   assert.deepEqual(

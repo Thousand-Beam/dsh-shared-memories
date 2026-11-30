@@ -74,8 +74,13 @@ test('① 旧快照不得覆盖本机更新的技能状态', async (t) => {
   const r = await rehydrateSkillsFromRepo({ db: f.db, root: f.root, capturedAt: 800 })
 
   assert.equal(r.present, true)
-  assert.deepEqual(rows(f.db).map((x) => x.skill_id), ['code-exec'], '本机更新，旧快照一条都不许动')
-  assert.equal(rows(f.db)[0]?.updated_at, LOCAL_AT)
+  // v0.6.7 起守卫下沉到逐条：本机那行（t=2000）不许被 t=800 的快照改写，
+  // 但快照里本机没有的条目仍要进来 —— 整块跳过会把别的设备新加的技能一起丢掉。
+  const after = rows(f.db)
+  assert.deepEqual(after.map((x) => x.skill_id), ['code-exec', 'web-search'])
+  assert.equal(after[0]?.updated_at, LOCAL_AT, '本机的行保持自己的时间戳')
+  assert.equal(after[1]?.updated_at, 800, '新增行用快照时刻')
+  assert.equal(r.skipped, 1, '被守卫挡下 1 条')
 })
 
 test('② 新快照必须生效，且清单外的技能被删掉', async (t) => {

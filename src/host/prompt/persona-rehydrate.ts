@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dsh-shared-memories — 人格回灌（persona rehydrate）
  * ---------------------------------------------------------------------------
  * 冷启动恢复的"多智能体"那一半。
@@ -46,6 +46,8 @@ export interface RehydrateResult {
   readonly personas: number
   /** 读人格文件失败的条目数（只告警，不影响恢复）。 */
   readonly failed: number
+  /** 被守卫挡下的行数：比墓碑旧、或本机更新（静默，但要能看见数字）。 */
+  readonly skipped: number
 }
 
 /** 没有 workspaceId 的兜底作用域：宁可归到一个"未知工作区"，也不要丢掉这个人格。 */
@@ -62,6 +64,11 @@ export async function rehydratePersonaFromRepo(options: {
    * 那样 WHERE 守卫恒真，旧快照每次 sync 都会把刚重放出来的新人格打回去。
    */
   capturedAt?: number
+  /**
+   * 销毁墓碑（v0.6.7）：(workspace, agent) 的 purge 墙钟时刻。
+   * 快照比墓碑旧 = 这份文件拍在销毁之前，里面这个人已经不存在了，一条都不许灌。
+   */
+  purgedAt?: (workspaceId: string, agentId: string) => number | undefined
   onWarn?: (message: string) => void
 }): Promise<RehydrateResult> {
   const onWarn = options.onWarn ?? (() => {})
@@ -73,7 +80,7 @@ export async function rehydratePersonaFromRepo(options: {
   const collection = await readStateFiles(options.root, 'agents.json', onWarn)
   if (collection.parsed.length === 0) {
     // 老快照 / 纯本地首次启动：没有这个文件是正常的；文件在但坏了 = 上报失败。
-    return { agents: 0, personas: 0, failed: collection.failures }
+    return { agents: 0, personas: 0, failed: collection.failures, skipped: 0 }
   }
   const merged = mergeByKey(
     collection.parsed,
@@ -86,6 +93,7 @@ export async function rehydratePersonaFromRepo(options: {
   const agents = [...merged.values()]
   let personas = 0
   let failed = 0
+  let skipped = 0
   for (const entry of agents) {
     const agentId = (entry.agentId ?? '').trim()
     if (!agentId) continue
@@ -93,6 +101,12 @@ export async function rehydratePersonaFromRepo(options: {
     if (!persona) failed++
     const workspaces = entry.workspaceIds?.length ? entry.workspaceIds : [FALLBACK_WORKSPACE]
     for (const workspaceId of workspaces) {
+      const purgeAt = options.purgedAt?.(workspaceId, agentId)
+      if (purgeAt !== undefined && options.capturedAt !== undefined && options.capturedAt < purgeAt) {
+        // 销毁之后还从旧快照里读到这个人：跳过，且不当作失败。
+        skipped++
+        continue
+      }
       const name = str(persona?.name) ?? agentId
       const age = num(persona?.age) ?? 10
       const traits = isRecord(persona?.traits) ? JSON.stringify(persona.traits) : '{}'
@@ -119,7 +133,7 @@ export async function rehydratePersonaFromRepo(options: {
       }
     }
   }
-  return { agents: agents.length, personas, failed: failed + collection.failures }
+  return { agents: agents.length, personas, failed: failed + collection.failures, skipped }
 }
 
 /** 读取单人份人格文件；文件名做了消毒，所以这里也要按同一规则找。 */

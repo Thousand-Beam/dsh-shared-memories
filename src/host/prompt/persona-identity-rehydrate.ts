@@ -31,6 +31,8 @@ export interface PersonaIdentityRehydrateResult {
   readonly present: boolean
   readonly identities: number
   readonly failed: number
+  /** 被销毁墓碑挡下的条数（v0.6.7，S5）。 */
+  readonly skipped: number
 }
 
 export async function rehydratePersonaIdentitiesFromRepo(options: {
@@ -42,6 +44,8 @@ export async function rehydratePersonaIdentitiesFromRepo(options: {
    * 若用它当守卫基准，"本机刚重放出来的绑定"就会输给旧快照；所以调用方必须传。
    */
   readonly capturedAt?: number
+  /** 销毁墓碑：(workspace, agent) 的 purge 时刻。快照更旧 → 这条绑定不许恢复。 */
+  readonly purgedAt?: (workspaceId: string, agentId: string) => number | undefined
   readonly onWarn?: (message: string) => void
 }): Promise<PersonaIdentityRehydrateResult> {
   const warn = options.onWarn ?? (() => {})
@@ -50,7 +54,7 @@ export async function rehydratePersonaIdentitiesFromRepo(options: {
   const collection = await readStateFiles(options.root, 'persona-identity.json', warn)
   if (collection.parsed.length === 0) {
     // 没有文件 = 老快照，绝不动本机已有的绑定；文件在但坏了 = 上报失败。
-    return { present: collection.present, identities: 0, failed: collection.failures }
+    return { present: collection.present, identities: 0, failed: collection.failures, skipped: 0 }
   }
   const merged = mergeByKey(
     collection.parsed,
@@ -72,12 +76,20 @@ export async function rehydratePersonaIdentitiesFromRepo(options: {
   const fallbackAt = options.capturedAt ?? now
   let identities = 0
   let failed = 0
+  let skipped = 0
   for (const item of merged.values()) {
     const agentId = typeof item.agentId === 'string' ? item.agentId : ''
     const workspaceId = typeof item.workspaceId === 'string' ? item.workspaceId : ''
     const personaId = typeof item.personaId === 'string' ? item.personaId : ''
     if (agentId === '' || workspaceId === '' || personaId === '') {
       failed++
+      continue
+    }
+    // 销毁之后还从旧快照里读到这条绑定：跳过。不加这一条，purge 完再冷启动，
+    // 新会话又顺着旧绑定把已销毁的人格认回来（外部报告 S5）。
+    const purgeAt = options.purgedAt?.(workspaceId, agentId)
+    if (purgeAt !== undefined && options.capturedAt !== undefined && options.capturedAt < purgeAt) {
+      skipped++
       continue
     }
     const boundAt = typeof item.boundAt === 'number' && Number.isFinite(item.boundAt) ? item.boundAt : fallbackAt
@@ -91,5 +103,5 @@ export async function rehydratePersonaIdentitiesFromRepo(options: {
       failed++
     }
   }
-  return { present: true, identities, failed: failed + collection.failures }
+  return { present: true, identities, failed: failed + collection.failures, skipped }
 }

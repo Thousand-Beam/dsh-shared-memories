@@ -173,6 +173,34 @@ CREATE TABLE IF NOT EXISTS agent_skill (
 );
 CREATE INDEX IF NOT EXISTS ix_agent_skill_scope ON agent_skill(workspace_id, agent_id);
 
+-- 技能墓碑：**删除也必须留痕**（v0.6.7，外部报告 S6）。
+--
+-- 为什么必须有它：agent_skill 是"有效绑定"表，删掉一行 = 这个人从来没挂过这个技能。
+-- 回灌时 existing.length === 0 于是没有任何"本机更新"的证据，旧快照里的技能
+-- 就被原样插回来 —— 用户撤销过的工具权限会自己长回来，且全程无报错。
+-- 墓碑记的是"死亡时刻"，和快照的 capturedAt 比：墓碑更新 → 不许复活。
+CREATE TABLE IF NOT EXISTS skill_tombstone (
+  workspace_id TEXT NOT NULL,
+  agent_id     TEXT NOT NULL,
+  skill_id     TEXT NOT NULL,
+  at           INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, agent_id, skill_id)
+);
+
+-- Agent 墓碑：purge 的墙钟时刻（v0.6.7，外部报告 S5）。
+--
+-- restore 的 journal 重放本来就有 purged 状态机，但它是**内存里**的一份 Map，
+-- 只约束重放本身；四条状态回灌拿不到它，于是"销毁 → 冷启动 → 旧快照回灌"
+-- 会把已经销毁的人格、会话绑定重新插回 SQLite。
+-- 落库是为了让回灌能查：capturedAt 早于墓碑时刻的快照，不许灌这个 agent。
+CREATE TABLE IF NOT EXISTS agent_tombstone (
+  workspace_id TEXT NOT NULL,
+  agent_id     TEXT NOT NULL,
+  at           INTEGER NOT NULL,
+  lc           INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (workspace_id, agent_id)
+);
+
 -- 用户画像：**跨 Agent、按工作区**的那一份"你是谁"。
 --
 -- 为什么不是一张 kind='user_profile' 的记忆卡：

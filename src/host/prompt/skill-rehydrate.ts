@@ -52,6 +52,8 @@ export interface SkillRehydrateResult {
   readonly bindings: number
   /** 写入失败的 (agent, workspace) 组合数（只告警）。 */
   readonly failed: number
+  /** 被守卫挡下的条数：比墓碑旧、或本机更新（v0.6.7，S1/S6）。 */
+  readonly skipped: number
 }
 
 const FALLBACK_WORKSPACE = 'unknown'
@@ -70,7 +72,7 @@ export async function rehydrateSkillsFromRepo(options: {
   const collection = await readStateFiles(options.root, 'skills.json', onWarn)
   if (collection.parsed.length === 0) {
     // 老快照 / 纯本地首次启动：没有这个文件是正常的，保持本机现状；文件在但坏了 = 上报失败。
-    return { present: collection.present, agents: 0, bindings: 0, failed: collection.failures }
+    return { present: collection.present, agents: 0, bindings: 0, failed: collection.failures, skipped: 0 }
   }
   const merged = mergeByKey(
     collection.parsed,
@@ -88,6 +90,7 @@ export async function rehydrateSkillsFromRepo(options: {
   })
   let bindings = 0
   let failed = 0
+  let skipped = 0
   for (const entry of agents) {
     const agentId = (entry.agentId ?? '').trim()
     if (!agentId) continue
@@ -103,14 +106,16 @@ export async function rehydrateSkillsFromRepo(options: {
     for (const workspaceId of workspaces) {
       const scope: Scope = { workspaceId, agentId }
       try {
-        bindings += await registry.replaceAll(scope, desired, 'snapshot', options.capturedAt)
+        const result = await registry.replaceAll(scope, desired, 'snapshot', options.capturedAt)
+        bindings += result.written
+        skipped += result.skipped
       } catch (error) {
         failed++
         onWarn(`回灌技能失败（${agentId}@${workspaceId}）：${describe(error)}`)
       }
     }
   }
-  return { present: true, agents: agents.length, bindings, failed: failed + collection.failures }
+  return { present: true, agents: agents.length, bindings, failed: failed + collection.failures, skipped }
 }
 
 function describe(error: unknown): string {
