@@ -146,6 +146,8 @@ export interface Config {
       enabled: boolean
       /** 五段式 cron，默认凌晨 3 点。 */
       cron: string
+      /** 整理最小间隔（分钟）。v0.6.8 起生效，默认 60。 */
+      intervalMinutes: number
       /** 相似度高于该值视为重复，合并为一个实体。 */
       mergeSimilarity: number
       maxOpsPerRun: number
@@ -326,6 +328,8 @@ export const Config: Schema<Config> = Schema.object({
     consolidate: Schema.object({
       enabled: Schema.boolean().default(true).description('夜间整理总开关（暂未生效）。'),
       cron: Schema.string().default('0 3 * * *').description('整理任务 cron（暂未生效）。'),
+      intervalMinutes: Schema.natural().min(5).max(1_440).default(30)
+        .description('整理最小间隔（分钟）：到点后在下一个同步周期里跑一次，默认 30。'),
       mergeSimilarity: Schema.number().min(0.5).max(1).default(0.92).description('判定重复的相似度阈值（暂未生效）。'),
       maxOpsPerRun: Schema.natural().min(1).max(5_000).default(200).description('单次整理最大操作数（暂未生效）。'),
     }).description('夜间整理'),

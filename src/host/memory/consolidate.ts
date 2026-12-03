@@ -27,6 +27,8 @@ export interface ConsolidateOptions {
   readonly pruneAfterDays?: number
   /** 近似合并的相似度阈值（0..1）。 */
   readonly similarityGate?: number
+  /** 每 30 天未召回，salience 乘以该倍率（v0.6.8 起真正生效）。 */
+  readonly stalePenalty?: number
   readonly clock?: () => number
   readonly onWarn?: (message: string) => void
 }
@@ -36,6 +38,8 @@ export interface ConsolidateReport {
   readonly deduped: number
   readonly merged: number
   readonly pruned: number
+  /** 本轮因长期未召回而被下调的 salience 条数。 */
+  readonly decayed: number
   /** 只演练不落库（UI 上"预览整理结果"用）。 */
   readonly dryRun: boolean
 }
@@ -59,6 +63,7 @@ export class Consolidator {
   readonly #pruneBelow: number
   readonly #pruneAfterMs: number
   readonly #similarityGate: number
+  readonly #stalePenalty: number
   readonly #clock: () => number
   readonly #onWarn: (message: string) => void
 
@@ -68,6 +73,7 @@ export class Consolidator {
     this.#pruneBelow = options.pruneBelow ?? 0.15
     this.#pruneAfterMs = (options.pruneAfterDays ?? 90) * 86_400_000
     this.#similarityGate = options.similarityGate ?? 0.85
+    this.#stalePenalty = options.stalePenalty ?? 0.5
     this.#clock = options.clock ?? Date.now
     this.#onWarn = options.onWarn ?? (() => {})
   }
@@ -82,10 +88,11 @@ export class Consolidator {
     const now = this.#clock()
 
     const { deduped, merged } = this.#mergeSimilar(rows, dryRun)
+    const decayed = this.#applyDecay(rows, now, dryRun)
     const prunedIds = this.#pickPrune(rows, now)
     if (!dryRun && prunedIds.length > 0) this.#applyPrune(prunedIds, now)
 
-    return { scanned: rows.length, deduped, merged, pruned: prunedIds.length, dryRun }
+    return { scanned: rows.length, deduped, merged, pruned: prunedIds.length, decayed, dryRun }
   }
 
   /** 记录召回：把"最近被用到"这件事落库，修剪才有依据。 */
@@ -99,6 +106,35 @@ export class Consolidator {
   }
 
   // ── 内部 ────────────────────────────────────────────────────────────────
+
+  /**
+   * 遗忘曲线（v0.6.8）：按「距离上次召回多少天」下调 salience。
+   *
+   * 之前这套参数（stalePenalty / pruneBelow）全是死配置：salience 恒为 0.5，
+   * 剪枝条件 `salience < 0.15` 永远不成立，于是记忆只进不出。
+   * 这里每 30 天乘一次 stalePenalty（默认 0.5，即 30 天 0.25、60 天 0.125），
+   * 基准固定为 0.5 并取 min()，重复执行结果不变（幂等）。
+   */
+  #applyDecay(rows: ActiveRow[], now: number, dryRun: boolean): number {
+    let changed = 0
+    for (const row of rows) {
+      const anchor = Math.max(row.last_recalled_at || 0, row.updated_at || 0)
+      const days = (now - anchor) / 86_400_000
+      if (!(days >= 30)) continue
+      const steps = Math.floor(days / 30)
+      const target = Math.min(row.salience, 0.5 * Math.pow(this.#stalePenalty, steps))
+      if (!(target < row.salience - 1e-9)) continue
+      row.salience = target
+      changed++
+      if (!dryRun) {
+        this.#db.run(`UPDATE memory_entity SET salience = ? WHERE entity_id = ?`, [
+          Number(target.toFixed(4)),
+          row.entity_id,
+        ])
+      }
+    }
+    return changed
+  }
 
   #loadActive(scope?: Scope): ActiveRow[] {
     const where = [

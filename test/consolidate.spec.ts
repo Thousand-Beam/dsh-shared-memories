@@ -211,3 +211,38 @@ test('T5：Consolidator journal.append 失败上报 onWarn，不产生 unhandled
     process.off('unhandledRejection', handler)
   }
 })
+
+test('长期未召回的记忆会被衰减并最终修剪（v0.6.8 遗忘曲线）', async (t) => {
+  const db = await openTestDb(t)
+  if (!db) return
+  const root = await tempRoot(t)
+  const journal = new Journal({ root, deviceId: 'dev-a' })
+  await journal.open()
+
+  const old = Date.now() - 100 * DAY
+  await seed(db, [
+    { id: 'old', kind: 'fact', subject: 'legacy.one', text: '一百天前记下的旧事实。', updatedAt: old, lastRecalledAt: old },
+    { id: 'fresh', kind: 'fact', subject: 'legacy.two', text: '今天刚记下的新事实。' },
+  ])
+
+  const consolidator = new Consolidator({ db, journal })
+  const report = consolidator.run({ workspaceId: WS, agentId: AGENT })
+
+  assert.equal(report.decayed, 1, '只有那条一百天没被召回的应该被衰减')
+  const rows = db.all<{ entity_id: string; salience: number; status: string }>(
+    `SELECT entity_id, salience, status FROM memory_entity ORDER BY entity_id`,
+  )
+  const byId = Object.fromEntries(rows.map((row) => [row.entity_id, row]))
+  const oldRow = byId.old
+  const freshRow = byId.fresh
+  assert.ok(oldRow, '旧条目应该还在库里（forgotten 不是删除）')
+  assert.ok(freshRow, '新条目应该还在库里')
+  assert.ok(oldRow.salience < 0.15, `旧条目 salience 应降到阈值以下，实际 ${oldRow.salience}`)
+  assert.equal(oldRow.status, 'forgotten', '跌破阈值且 90 天未召回 → forgotten')
+  assert.equal(freshRow.salience, 0.6, '新条目不该被动')
+  assert.equal(freshRow.status, 'active')
+
+  // 幂等：同样的时间点再跑一次，不该继续往下掉。
+  const again = consolidator.run({ workspaceId: WS, agentId: AGENT })
+  assert.equal(again.decayed, 0, '重复整理不该二次衰减')
+})

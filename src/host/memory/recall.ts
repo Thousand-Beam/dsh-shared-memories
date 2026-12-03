@@ -54,6 +54,12 @@ export interface RecallItem {
 const DEFAULT_LIMIT = 6
 const DEFAULT_BUDGET_CHARS = 900
 const DEFAULT_MIN_SCORE = 0.18
+/**
+ * 候选窗口（v0.6.8）：之前是 400，而库里 6 千多条 —— 等于只有最近 400 条
+ * 有资格被召回，更早的记忆无论多相关都进不来，这就是"越用越忘"的机制。
+ * 放大到 4000，评分仍是纯内存计算（6 千条量级 ≈ 几毫秒）。
+ */
+const CANDIDATE_ROWS = 4000
 /** 新鲜度半衰期（天）：30 天前的记忆权重减半。 */
 const HALF_LIFE_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -101,7 +107,7 @@ export function recallMemories(
          JOIN memory_version v ON v.entity_id = e.entity_id AND v.valid_until IS NULL
         WHERE e.workspace_id = ? AND e.agent_id = ? AND e.status = 'active'${kindClause}
         ORDER BY e.updated_at DESC
-        LIMIT 400`,
+        LIMIT ${CANDIDATE_ROWS}`,
       params,
     )
   } catch {

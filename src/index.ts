@@ -455,13 +455,16 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     const consolidator = runtime.consolidator
     if (!consolidator || !config.memory.consolidate.enabled) return
     const now = Date.now()
-    if (now - lastConsolidateAt < 86_400_000) return
+    // v0.6.8：间隔可配（默认 60 分钟）。之前硬编码 24 小时，一天只整理一次，
+    // 而写入速率是每小时几十条——整理永远追不上。
+    const intervalMs = Math.max(5, config.memory.consolidate.intervalMinutes) * 60_000
+    if (now - lastConsolidateAt < intervalMs) return
     lastConsolidateAt = now
     try {
       const report = consolidator.run()
-      if (report.deduped + report.merged + report.pruned > 0) {
+      if (report.deduped + report.merged + report.pruned + report.decayed > 0) {
         warn(
-          `夜间整理：扫描 ${report.scanned} 条，去重 ${report.deduped}，合并 ${report.merged}，修剪 ${report.pruned}`,
+          `夜间整理：扫描 ${report.scanned} 条，去重 ${report.deduped}，合并 ${report.merged}，衰减 ${report.decayed}，修剪 ${report.pruned}`,
         )
       }
     } catch (cause) {
@@ -575,6 +578,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         journal,
         pruneBelow: config.memory.forgetting.pruneBelow,
         similarityGate: config.memory.consolidate.mergeSimilarity,
+        stalePenalty: config.memory.forgetting.stalePenalty,
         onWarn: warn,
       })
 

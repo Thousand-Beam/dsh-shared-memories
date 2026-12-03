@@ -28,6 +28,7 @@ import type {
   VersionRow,
 } from '../../shared/types.js'
 import { EMOTION_LABELS } from '../../shared/types.js'
+import { jaccard, tokens } from './consolidate.js'
 
 /** V62-24：单条记忆正文的长度上限。超长正文会挤占提示词窗口，一条记忆不该是一篇文章。 */
 export const MAX_TEXT_CHARS = 8000
@@ -89,6 +90,21 @@ const DEFAULT_TRUST: Record<Author, number> = {
   importer: 0.25,
   consolidator: 0.5,
 }
+
+/* ── 写入端准入门槛（v0.6.8）──────────────────────────────────────────────
+ * 背景：真实库每天新增约 540 条，85% 从未被召回。根因不是"重复"，是每一句
+ * 换个说法就长成一条新实体。这里在实体创建前加两道闸：
+ *   ① 近似折叠（常态）：同 kind、同 agent，正文 token 重合 ≥ 0.9 → 复用旧实体，
+ *      本次写入变成它的一个新版本，而不是新身份。
+ *   ② 突发折叠（限流）：一小时内的新建数达到上限后，门槛降到 0.55，
+ *      把"明显是同一件事的不同说法"继续折进去。不丢内容，只压身份数。
+ * 阈值取高不取低是故意的：宁可漏合并，也不要把"喜欢 A"和"不喜欢 A"折成一条。
+ */
+const NEAR_DUP_GATE = 0.9
+const BURST_DUP_GATE = 0.55
+const BURST_WINDOW_MS = 60 * 60 * 1000
+const BURST_ENTITY_LIMIT = 60
+const NEAR_DUP_CANDIDATES = 200
 
 const INSERT_VERSION = `INSERT INTO memory_version (
   version_id, entity_id, seq, valid_from, valid_until, text,
@@ -300,6 +316,7 @@ export class TemporalTree {
     const { scope } = input
     if (input.entityId) return this.#requireEntity(input.entityId, scope)
 
+    const now = this.#clock()
     const contentHash = identityHash({
       workspaceId: scope.workspaceId,
       agentId: scope.agentId,
@@ -313,7 +330,11 @@ export class TemporalTree {
     )
     if (existing) return existing
 
-    const now = this.#clock()
+    // 写入端准入（v0.6.8）：换个说法说同一件事时，不要长出新身份——
+    // 折进最像的那条旧实体，让这次写入成为它的新版本。
+    const near = this.#findNearEntity(input, text, now)
+    if (near) return near
+
     const entity: EntityRow = {
       entity_id: newId('ent'),
       workspace_id: scope.workspaceId,
@@ -353,6 +374,48 @@ export class TemporalTree {
       ],
     )
     return entity
+  }
+
+  /**
+   * 找一条"说的其实是同一件事"的现存实体（v0.6.8 写入端准入）。
+   *
+   * 只在同 workspace / 同 agent / 同 kind / 仍在 active 的实体里找，取最近
+   * 200 条按 token 重合度打分。常态门槛 0.9（字面几乎一致才折），当本小时
+   * 新建实体数超过 `BURST_ENTITY_LIMIT` 时降到 0.55 —— 突发写入多半是同一件
+   * 事被反复复述，这时候"像"就该折进去，否则库会以每天几百条的速度膨胀。
+   *
+   * 返回 null 表示没有足够像的，调用方走正常建实体路径。
+   */
+  #findNearEntity(input: OpenVersionInput, text: string, now: number): EntityRow | null {
+    const { scope } = input
+    const mine = tokens(normalizeText(text))
+    if (mine.size === 0) return null
+
+    const recent = this.#db.one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM memory_entity
+        WHERE workspace_id = ? AND agent_id = ? AND kind = ? AND created_at >= ?`,
+      [scope.workspaceId, scope.agentId, input.kind, now - BURST_WINDOW_MS],
+    )
+    const gate = (recent?.n ?? 0) >= BURST_ENTITY_LIMIT ? BURST_DUP_GATE : NEAR_DUP_GATE
+
+    const rows = this.#db.all<EntityRow>(
+      `SELECT * FROM memory_entity
+        WHERE workspace_id = ? AND agent_id = ? AND kind = ? AND status = 'active'
+        ORDER BY updated_at DESC
+        LIMIT ${NEAR_DUP_CANDIDATES}`,
+      [scope.workspaceId, scope.agentId, input.kind],
+    )
+
+    let best: EntityRow | null = null
+    let bestScore = 0
+    for (const row of rows) {
+      const score = jaccard(mine, tokens(normalizeText(row.canonical)))
+      if (score > bestScore) {
+        bestScore = score
+        best = row
+      }
+    }
+    return bestScore >= gate ? best : null
   }
 
   /**
