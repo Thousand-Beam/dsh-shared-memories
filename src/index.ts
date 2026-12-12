@@ -1045,6 +1045,20 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         // 否则新会话既读不到旧人格也读不到旧记忆（真机事故："换个会话人格就丢了"）。
         const sessionAgentId = readAgentId(args[0])
 
+        // 0.3 的 /side 侧栏对话、IM 新建、会话续跑、导入对话都不经过客户端的
+        // `startSession/createNamed`，库里不会留下策略行 → 默认"正常 + 增量"。
+        // 用户把默认设成无痕时，这里必须补登记，否则那些入口直接绕过无痕闸门。
+        // 默认不是无痕时一行都不写：没有策略行 = 正常，本来就是设计。
+        if (
+          sessionAgentId !== '' &&
+          runtime.policies !== undefined &&
+          config.identity.defaultEphemeralForNewSessions
+        ) {
+          if (runtime.policies.adopt(sessionAgentId, workspaceId, { ephemeral: true }, sessionAgentId)) {
+            host.logger?.info?.(`[shared-memories] 会话 ${sessionAgentId} 未登记策略，按默认无痕补登记`)
+          }
+        }
+
         // 无痕会话：**可读不写**。人格登记、presence、agent 行一个都不落，
         // 否则"从没聊过"和"无痕聊过"在库里长得一模一样——那就不叫无痕了。
         // 但闸门照等、提示词照刷：无痕会话依旧要能读到已有记忆。

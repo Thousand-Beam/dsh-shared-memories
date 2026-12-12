@@ -1106,12 +1106,16 @@ html[data-dsm-ephemeral='1'] body::before {
  * 注入样式表。幂等：同一个 `document` 里只会有一个 `<style>`，
  * 面板被宿主反复挂载/卸载也不会堆出一串重复样式。
  */
-export function installConsoleStyles(target?: Document): void {
+export function installConsoleStyles(target?: Document): () => void {
   const doc = target ?? (typeof document === 'undefined' ? undefined : document)
-  if (!doc || !doc.head) return
-  if (doc.getElementById(CONSOLE_STYLE_ID)) return
+  if (!doc || !doc.head) return () => undefined
+  // 已经有实例装过：复用它的样式，但不替它卸载（谁装谁删）。
+  if (doc.getElementById(CONSOLE_STYLE_ID) !== null) return () => undefined
   const style = doc.createElement('style')
   style.id = CONSOLE_STYLE_ID
   style.textContent = CONSOLE_CSS
   doc.head.append(style)
+  // 返回卸载函数：0.3 起样式由框架在挂载时安装、卸载时回收，
+  // 调用方把它交给 `ctx.effect`，插件停用后 <head> 里不留孤儿 <style>。
+  return () => void style.remove()
 }

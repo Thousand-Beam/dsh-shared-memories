@@ -367,7 +367,15 @@ export const apply = (ctx: unknown): void => {
   const slots = root.slots
 
   // 样式先注入：菜单行/浮层可能比面板更早出现（用户先点会话行「⋯」）。
-  isolated('样式注入', () => installConsoleStyles())
+  isolated('样式注入', () => {
+    // 交给框架管生命周期：`ctx.effect` 立即执行一次，插件卸载时回调返回的函数
+    // 会把 <style> 摘掉。老宿主没有 effect 时退回"装了就不管"，总比没样式强。
+    if (root.effect !== undefined) {
+      root.effect(() => installConsoleStyles(), 'dsh-shared-memories: styles')
+    } else {
+      installConsoleStyles()
+    }
+  })
 
   // 一份 store 三处用：面板 / 菜单行 / 浮层。分开建就看不到彼此的进度与 toast。
   const store = new ConsoleStore()

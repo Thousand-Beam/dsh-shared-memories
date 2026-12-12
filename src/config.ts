@@ -177,6 +177,8 @@ export interface Config {
     inheritOnNewSession: boolean
     /** 一次会话最长认领间隔（毫秒）：超过这个时间没出现的会话不算"同一轮连续使用"。 */
     inheritWindowMs: number
+    /** 新建会话默认无痕（含 /side、IM、续跑、导入等不走新建对话框的入口）。 */
+    defaultEphemeralForNewSessions: boolean
   }
 
   /** 涌现式人格（PRD 9） */
@@ -357,6 +359,11 @@ export const Config: Schema<Config> = Schema.object({
       .max(30 * 24 * 3_600_000)
       .default(7 * 24 * 3_600_000)
       .description('认领上一个会话人格的时间窗：超过这么久没出现的会话不再被继承。'),
+    defaultEphemeralForNewSessions: Schema.boolean()
+      .default(false)
+      .description(
+        '新建会话默认走无痕（不写记忆、不进快照、不留人格）。0.3 的 /side 侧栏对话、IM 新建、会话续跑、导入对话都算新建。关 = 只有手动勾选才无痕。',
+      ),
   }).description('会话身份与人格身份'),
 
   persona: Schema.object({

@@ -17,7 +17,7 @@ import { openTestDb, tempRoot } from './helpers/db.js'
 import { Journal } from '../src/shared/journal.js'
 import { TemporalTree } from '../src/host/memory/timetree.js'
 import { PersonaIdentityStore } from '../src/host/memory/persona-identity.js'
-import { forgetSessionTraces, ephemeralLeaks } from '../src/host/memory/session-policy.js'
+import { SessionPolicyStore, forgetSessionTraces, ephemeralLeaks } from '../src/host/memory/session-policy.js'
 
 const WORKSPACE = 'ws-session-policy'
 const DEVICE = 'dev-a'
@@ -135,4 +135,28 @@ test('D-08：ephemeralLeaks 不把 persona_identity 绑定当泄漏，但真实�
     [agentId],
     'memory_entity 是真实记忆痕迹，必须判泄漏',
   )
+})
+
+test('新入口兜底：没有策略行的会话按默认无痕补登记，已有行一行不动', async (t) => {
+  const f = await fixture(t)
+  if (f === undefined) return
+  const store = new SessionPolicyStore({ db: f.db, clock: () => 1_000 })
+
+  // 0.3 的 /side、IM 新建、会话续跑都不经过新建对话框 → 库里根本没有策略行。
+  assert.equal(store.get('side-1', WORKSPACE).updatedAt, 0, '没有行时读出来是默认值（不写库）')
+  assert.equal(store.adopt('side-1', WORKSPACE, { ephemeral: true }, 'side-1'), true)
+  const adopted = store.get('side-1', WORKSPACE)
+  assert.equal(adopted.ephemeral, true, '按默认无痕落了行')
+  assert.equal(adopted.agentId, 'side-1', '会话 id 同时作为人格 id 记下')
+
+  // 二次调用：已经有行，必须放手。
+  assert.equal(store.adopt('side-1', WORKSPACE, { ephemeral: true }, 'side-1'), false)
+
+  // 用户显式选了"正常"的会话：默认值不许把它改回无痕。
+  store.set('chat-1', WORKSPACE, { ephemeral: false }, 'chat-1')
+  assert.equal(store.adopt('chat-1', WORKSPACE, { ephemeral: true }, 'chat-1'), false)
+  assert.equal(store.get('chat-1', WORKSPACE).ephemeral, false, '显式策略优先于默认值')
+
+  // 空 sessionId：脏参数不许落库。
+  assert.equal(store.adopt('', WORKSPACE, { ephemeral: true }), false)
 })

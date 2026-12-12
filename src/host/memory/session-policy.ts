@@ -133,6 +133,22 @@ export class SessionPolicyStore {
     return next
   }
 
+  /**
+   * 会话创建时补登记策略：**只在没有行时写**，已有行一行不动。
+   * 返回是否真的落了一行。
+   *
+   * 为什么要这一刀：0.3 多了几个不走 `uiWorkspace.startSession/createNamed` 的
+   * 会话入口（`/side` 侧栏对话、IM 插件新建、会话续跑、导入的历史对话），
+   * 它们在库里没有策略行，一律按"正常 + 增量"处理。默认无痕的用户在这些入口
+   * 里说的话会被悄悄写进长期记忆——闸门根本没机会问。
+   */
+  adopt(sessionId: string, workspaceId: string, input: SessionPolicyInput, agentId = ''): boolean {
+    if (sessionId === '') return false
+    if (this.get(sessionId, workspaceId, agentId).updatedAt !== 0) return false
+    this.set(sessionId, workspaceId, input, agentId)
+    return true
+  }
+
   /** 关掉无痕（或清理策略行）：无痕会话结束时用。 */
   clear(sessionId: string): void {
     // 与 purge/restore 的清理对齐：策略行删掉后，提炼水位（distill_cursor）必须
