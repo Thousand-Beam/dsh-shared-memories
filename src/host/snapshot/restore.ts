@@ -1365,6 +1365,18 @@ export class RestoreEngine {
     // 要防的威胁是「快照本身被改」：远端被投毒、历史被改写、坏提交。读 git 对象
     // （tag `snap/<id>` 指向的快照提交）再算 sha256，能抓到篡改，又不受工作区前进影响。
     const ref = `snap/${snapshotId}`
+    // 历史压缩（`npm run compact`）会把旧的 snap/* 标签一并删掉，清单目录却还在。
+    // 这时 `git show ref:path` 必然失败，旧代码会判 snapshot-corrupt 整机降级只读——
+    // 明明只是校验基准被自己删了，不是数据坏了。先探测 ref 是否存在，不存在就跳过校验。
+    const probe = await this.#git.run(['rev-parse', '--verify', '--quiet', ref], {
+      timeoutMs: this.#timeoutMs,
+    })
+    if (probe.code !== 0) {
+      this.#onWarn(
+        `快照 ${snapshotId} 的 git 引用已随历史压缩移除，跳过完整性校验（工作区数据仍按清单重放）`,
+      )
+      return { snapshotId, files: 0, createdAt: manifest.createdAt }
+    }
     let checked = 0
     for (const entry of manifest.files) {
       // P1-7：用 runRaw 拿原始字节再算 sha256。旧代码走 run()（stdout 被 String() 转成

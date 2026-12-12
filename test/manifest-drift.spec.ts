@@ -130,3 +130,36 @@ test('读端：历史坏清单（清单多列、提交里没有）不再整机�
     `应告警说明清单多列了文件，实际告警：${JSON.stringify(restoreWarnings)}`,
   )
 })
+
+test('读端：历史压缩删掉 snap/* 标签后，不再把整机打成 degraded', async (t) => {
+  // 真机事故（v0.6.8 上线后）：`npm run compact` 把 12,759 个提交压成 1 个，顺手删了
+  // 全部 snap/* 标签。清单目录还在，`git show snap/<id>:path` 必然失败，旧代码判
+  // snapshot-file-missing → 整机 degraded → 用户看到「会话策略写入失败、请勿输入敏感内容」。
+  const { root, engine } = await makeEngine(t)
+  const snapshot = await engine.snapshot('manual')
+  await git(root, ['tag', '-d', `snap/${snapshot.manifest.snapshotId}`])
+
+  const db = await openTestDb(t)
+  if (!db) return
+  const barrier = new RestoreBarrier()
+  const restoreWarnings: string[] = []
+  const restore = new RestoreEngine({
+    root,
+    db,
+    journal: new Journal({ root, deviceId: DEVICE }),
+    barrier,
+    git: new ExecGitRunner({ cwd: root }),
+    onWarn: (message) => restoreWarnings.push(message),
+  })
+
+  const outcome = await restore.restoreOnBoot()
+  assert.equal(
+    outcome.status,
+    'ready',
+    `校验基准被压缩删除时不该降级，实际 ${outcome.status} / ${outcome.code ?? ''}`,
+  )
+  assert.ok(
+    restoreWarnings.some((message) => message.includes('历史压缩')),
+    `应告警说明跳过校验，实际告警：${JSON.stringify(restoreWarnings)}`,
+  )
+})
