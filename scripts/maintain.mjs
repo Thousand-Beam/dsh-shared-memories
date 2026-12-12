@@ -68,6 +68,16 @@ async function main() {
 
     const report = consolidator.run(undefined, { dryRun: DRY })
 
+    // 整理会写不少页；WAL 不回收的话会一路涨到几十 MB，宿主那边读库越来越慢
+    // （实测整理几次后 memory.db-wal 到了 5 MB）。收尾做一次 TRUNCATE 检查点。
+    if (!DRY) {
+      try {
+        db.run('PRAGMA wal_checkpoint(TRUNCATE)')
+      } catch {
+        /* 宿主正持有快照时检查点会失败，下次再收，不影响正确性 */
+      }
+    }
+
     if (JSON_OUT) {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
       return

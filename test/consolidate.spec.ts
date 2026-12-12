@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Consolidator } from '../src/host/memory/consolidate.js'
+import { Consolidator, jaccard, normalizeText, tokens } from '../src/host/memory/consolidate.js'
 import { Journal } from '../src/shared/journal.js'
 import { openTestDb, tempRoot } from './helpers/db.js'
 
@@ -245,4 +245,103 @@ test('长期未召回的记忆会被衰减并最终修剪（v0.6.8 遗忘曲线�
   // 幂等：同样的时间点再跑一次，不该继续往下掉。
   const again = consolidator.run({ workspaceId: WS, agentId: AGENT })
   assert.equal(again.decayed, 0, '重复整理不该二次衰减')
+})
+
+/**
+ * 差分测试（v0.6.9）：前缀过滤聚类必须和暴力聚类给出同一个分组
+ * ---------------------------------------------------------------------------
+ * `#clusterBucket` 把候选集从「整桶」缩到「前缀命中的几条」。这类优化最典型
+ * 的失效方式不是崩溃，而是**悄悄漏掉某个相似对**——分组变小、本该合并的没
+ * 合并，账面上一切正常。所以这里拿老实现（逐个比对、纯 O(n²)）当参照系，
+ * 用同一批数据跑一遍，比较两边得到的分组是否完全一致。
+ * 只比对分组，不比对谁当幸存者：那是 pickKeeper 的职责，另有测试覆盖。
+ */
+test('差分：前缀过滤聚类与暴力聚类分组完全一致', async (t) => {
+  const db = await openTestDb(t)
+  if (!db) return
+  const root = await tempRoot(t)
+  const journal = new Journal({ root, deviceId: 'dev-a' })
+  await journal.open()
+
+  const GATE = 0.92
+  // 固定词表拼句子，制造三档数据：完全同文、少一段的近似、毫不相干。
+  const subjects = ['部署', '排序', '缓存', '路由', '鉴权', '日志', '快照', '迁移']
+  const verbs = ['使用', '改成', '保留', '禁用', '合并', '拆分', '复用', '替换']
+  const objects = ['SQLite', 'WAL 模式', '增量快照', '前缀过滤', '事件循环', '异步队列', '内存索引', '时间树']
+  const tails = ['，重启后生效', '，已在本地验证', '，等发版再确认', '，暂时保留', '']
+
+  const texts: string[] = []
+  for (let i = 0; i < 96; i++) {
+    const s = subjects[i % subjects.length]
+    const v = verbs[(i * 3) % verbs.length]
+    const o = objects[(i * 5) % objects.length]
+    const tail = tails[i % tails.length]
+    texts.push(`${s}${i % 7 === 0 ? '这块' : ''}${v} ${o}${tail}。`)
+  }
+  // 精确重复：同文不同 subject，走 exact 快路径。
+  const base = texts.slice()
+  for (let i = 0; i < 12; i++) texts.push(base[i] ?? '')
+  // 近似：整句里换掉一个字。中文按二元组切词，换一个字打掉两个 bigram，
+  // 长句下 Jaccard 仍在 0.92 以上——这类「正文不同但几乎相同」只有真算
+  // jaccard 才能合并，正是前缀过滤最容易漏掉的那一支。
+  const longWords = ['部署', '排序', '缓存', '路由', '鉴权', '日志', '快照', '迁移', '索引', '队列', '事务', '回放']
+  const longLine = (i: number): string =>
+    Array.from({ length: 22 }, (_, k) => longWords[(i + k * 5) % longWords.length]).join('') + '重启后生效并复核'
+  const swapped = (text: string, at: number): string => `${text.slice(0, at)}另${text.slice(at + 1)}`
+  for (let i = 0; i < 12; i++) {
+    const line = longLine(i)
+    texts.push(line)
+    texts.push(swapped(line, 5 + i))
+  }
+
+  const rows = texts.map((text, index) => ({
+    id: `d${String(index).padStart(3, '0')}`,
+    kind: 'fact',
+    subject: `k${index % 5}`,
+    text,
+    updatedAt: Date.now() - index * 1000,
+  }))
+  await seed(db, rows)
+
+  // 参照实现：老逻辑，逐个比对，不看前缀。
+  const byText = new Map(rows.map((row) => [row.id, row]))
+  const clusters: string[][] = []
+  for (const row of rows) {
+    const mine = tokens(row.text)
+    const norm = normalizeText(row.text)
+    const hit = clusters.find((cluster) =>
+      cluster.some((member) => {
+        const other = byText.get(member) as (typeof rows)[number]
+        if (normalizeText(other.text) === norm) return true
+        return jaccard(tokens(other.text), mine) >= GATE
+      }),
+    )
+    if (hit) hit.push(row.id)
+    else clusters.push([row.id])
+  }
+
+  const report = new Consolidator({ db, journal, similarityGate: GATE }).run({ workspaceId: WS, agentId: AGENT })
+
+  const statuses = db.all<{ entity_id: string; status: string }>(`SELECT entity_id, status FROM memory_entity`)
+  const status = new Map(statuses.map((row) => [row.entity_id, row.status]))
+
+  assert.equal(report.deduped + report.merged, rows.length - clusters.length, '合并总数要与参照实现一致')
+  assert.ok(
+    clusters.some(
+      (cluster) =>
+        cluster.length > 1 &&
+        new Set(cluster.map((id) => normalizeText(byText.get(id)?.text ?? ''))).size > 1,
+    ),
+    '数据没覆盖到「正文不同但相似」的分支，差分测试就失去意义了',
+  )
+  for (const cluster of clusters) {
+    const active = cluster.filter((id) => status.get(id) === 'active')
+    const merged = cluster.filter((id) => status.get(id) === 'merged')
+    if (cluster.length === 1) {
+      assert.equal(active.length, 1, `单条簇 ${cluster[0]} 不该被并进别的簇`)
+      continue
+    }
+    assert.equal(active.length, 1, `簇 ${JSON.stringify(cluster)} 应恰好留一条活跃`)
+    assert.equal(merged.length, cluster.length - 1, `簇 ${JSON.stringify(cluster)} 其余都该标 merged`)
+  }
 })

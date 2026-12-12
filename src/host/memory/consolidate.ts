@@ -181,25 +181,13 @@ export class Consolidator {
 
     for (const list of buckets.values()) {
       if (list.length < 2) continue
-      const clusters: ActiveRow[][] = []
-      for (const row of list) {
-        const normalized = normalizeText(row.text)
-        const hit = clusters.find((cluster) =>
-          cluster.some((member) => {
-            if (normalizeText(member.text) === normalized) return true
-            return jaccard(tokens(member.text), tokens(row.text)) >= this.#similarityGate
-          }),
-        )
-        if (hit) hit.push(row)
-        else clusters.push([row])
-      }
-
-      for (const cluster of clusters) {
+      for (const cluster of this.#clusterBucket(list)) {
         if (cluster.length < 2) continue
         const keeper = pickKeeper(cluster)
+        const keeperText = normalizeText(keeper.text)
         for (const loser of cluster) {
           if (loser.entity_id === keeper.entity_id) continue
-          const exact = normalizeText(loser.text) === normalizeText(keeper.text)
+          const exact = normalizeText(loser.text) === keeperText
           if (exact) deduped++
           else merged++
           touched = true
@@ -209,6 +197,88 @@ export class Consolidator {
       }
     }
     return { deduped, merged, touched }
+  }
+
+  /**
+   * 桶内近似聚类（v0.6.9）。
+   *
+   * 老写法是纯 O(n²)：每一行都去和已建每个簇的每个成员算 Jaccard，而且
+   * `normalizeText` / `tokens` 全在双层循环里重算。7,754 条真实数据跑一轮
+   * 实测 121 秒；而 `run()` 是同步调用，跑在宿主进程的事件循环上——于是每
+   * 到整理时间，DSH 的 HTTP 请求全部排队，UI 就停在「载入历史…」。
+   *
+   * 现在改用前缀过滤（PPJoin 那套）：
+   *   1. 每行只算一次 normalizeText 和 token 集合；
+   *   2. token 按「桶内出现频次」升序排——稀有 token 才有区分度；
+   *   3. 若 Jaccard(A,B) ≥ gate，则 A、B 的前缀必有交集
+   *      （前缀长度 = |t| - ceil(gate·|t|) + 1），只比对前缀命中的候选；
+   *   4. 叠加长度过滤：min(|A|,|B|) ≥ gate·max(|A|,|B|)。
+   *
+   * 判定语义与老实现完全一致：仍按出现顺序，并入「第一个有成员相似的簇」，
+   * 只是候选集从全桶降到前缀命中的那几条。
+   */
+  #clusterBucket(list: readonly ActiveRow[]): ActiveRow[][] {
+    const gate = this.#similarityGate
+    interface Prepared {
+      readonly row: ActiveRow
+      readonly norm: string
+      readonly set: Set<string>
+      readonly toks: string[]
+      prefix: string[]
+    }
+
+    const prepared: Prepared[] = list.map((row) => {
+      const norm = normalizeText(row.text)
+      const set = tokens(row.text)
+      return { row, norm, set, toks: [...set], prefix: [] }
+    })
+
+    // 桶内 token 频次：越稀有越靠前，进前缀。
+    const freq = new Map<string, number>()
+    for (const item of prepared) for (const token of item.toks) freq.set(token, (freq.get(token) ?? 0) + 1)
+    for (const item of prepared) {
+      item.toks.sort((a, b) => (freq.get(a) ?? 0) - (freq.get(b) ?? 0) || (a < b ? -1 : a > b ? 1 : 0))
+      const keep = item.toks.length - Math.ceil(gate * item.toks.length) + 1
+      item.prefix = item.toks.slice(0, Math.max(1, Math.min(item.toks.length, keep)))
+    }
+
+    const clusters: ActiveRow[][] = []
+    const index = new Map<string, { item: Prepared; cluster: number }[]>()
+    const exact = new Map<string, number>()
+
+    for (const item of prepared) {
+      let target: number | undefined
+      const exactHit = exact.get(item.norm)
+      if (exactHit !== undefined) target = exactHit
+
+      for (const token of item.prefix) {
+        const hits = index.get(token)
+        if (!hits) continue
+        for (const hit of hits) {
+          // 已经锁定更早的簇，后面的候选不可能改变结果。
+          if (target !== undefined && hit.cluster >= target) continue
+          const other = hit.item
+          const smaller = Math.min(other.toks.length, item.toks.length)
+          const larger = Math.max(other.toks.length, item.toks.length)
+          if (smaller < gate * larger) continue
+          if (other.norm === item.norm || jaccard(other.set, item.set) >= gate) target = hit.cluster
+        }
+      }
+
+      const clusterId = target ?? clusters.length
+      if (target === undefined) clusters.push([item.row])
+      else (clusters[target] as ActiveRow[]).push(item.row)
+
+      for (const token of item.prefix) {
+        const entry = { item, cluster: clusterId }
+        const hits = index.get(token)
+        if (hits) hits.push(entry)
+        else index.set(token, [entry])
+      }
+      if (!exact.has(item.norm)) exact.set(item.norm, clusterId)
+    }
+
+    return clusters
   }
 
   #markMerged(loser: ActiveRow, keeper: ActiveRow): void {

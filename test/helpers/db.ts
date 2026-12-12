@@ -117,7 +117,20 @@ export async function openTestDb(t: TestContext): Promise<SqlDriver | undefined>
 export async function tempRoot(t: TestContext, prefix = 'shared-memories-'): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
   t.after(async () => {
-    await rm(dir, { recursive: true, force: true })
+    // Windows 上句柄释放比调用返回慢半拍：journal 的追加写是 fire-and-forget，
+    // 测试结束时可能还有一次写没落盘，rm 就会撞上 ENOTEMPTY / EBUSY。
+    // 这跟被测逻辑无关，重试几次即可；其余错误照旧上抛。
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rm(dir, { recursive: true, force: true })
+        return
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        const retryable = code === 'ENOTEMPTY' || code === 'EBUSY' || code === 'EPERM'
+        if (!retryable || attempt >= 4) throw error
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
   })
   return dir
 }
