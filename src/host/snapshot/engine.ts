@@ -24,6 +24,7 @@ import { normalizeBindings } from '../../shared/skills.js'
 import type { UserProfile } from '../../shared/user-profile.js'
 import type { PersonaIdentity } from '../../shared/persona-identity.js'
 import type { Journal } from '../../shared/journal.js'
+import { appendActivity } from './activity.js'
 import {
   assertGitOk,
   backoffDelay,
@@ -142,7 +143,18 @@ export interface SnapshotResult {
 }
 
 /** 这些目录/文件永远不进快照：库文件是派生数据，node_modules 是垃圾。 */
-const EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'snapshots', 'lib', 'dist', '.test-build'])
+const EXCLUDED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'snapshots',
+  'lib',
+  'dist',
+  '.test-build',
+  // 活动日志：它在 capture 之后还会被 push/restore 追加，进清单必然导致
+  // 「清单里的 sha256 与提交后的文件不一致」，另一端恢复时报 snapshot-corrupt。
+  // 它仍然会被 `git add -A` 提交、跟着仓库同步，只是不参与完整性校验。
+  'log',
+])
 const EXCLUDED_FILES = /^(memory\.db|memory\.db-wal|memory\.db-shm|.*\.log)$/
 
 export class SnapshotEngine {
@@ -238,6 +250,17 @@ export class SnapshotEngine {
     manifest: SnapshotManifest,
   ): Promise<{ commit: string; tag: string; manifest: SnapshotManifest }> {
     await this.#ensureRepo()
+    // 活动日志要在 add 之前写：这样它和快照进同一个提交，别的设备一次 pull 就能看见
+    // 「谁在什么时候拍了这一份」。写失败不影响快照，所以只吞掉不告警。
+    await appendActivity(this.#root, {
+      ts: this.#clock(),
+      device: this.#deviceId,
+      kind: 'snapshot',
+      snapshotId: manifest.snapshotId,
+      files: manifest.totals.files,
+      bytes: manifest.totals.bytes,
+      detail: manifest.trigger,
+    })
     await this.#stageLocal()
 
     // 清单收敛：capture 扫的是工作区，`git add -A` 只收「未被忽略且仍存在」的文件。
@@ -352,6 +375,13 @@ export class SnapshotEngine {
           // 手工 rebase 时也有明确的对照点（终审 P4 建议）。
           if (/(?:^|\s)conflicts?\b|resolve\s+all\s+conflicts|rebase\s+--continue|could\s+not\s+apply/i.test(pulled.stderr)) {
             const baseSnapshotId = await this.#findCommonAncestorSnapshot()
+            await appendActivity(this.#root, {
+              ts: this.#clock(),
+              device: this.#deviceId,
+              kind: 'conflict',
+              ...(baseSnapshotId === undefined ? {} : { snapshotId: baseSnapshotId }),
+              detail: 'push-diverged：自动合并失败，需人工处理',
+            })
             throw new SnapshotError(
               'push-diverged',
               `本机与远端历史分叉且自动合并失败：${pulled.stderr.trim() || `exit ${pulled.code}`}`,
@@ -379,8 +409,20 @@ export class SnapshotEngine {
         // 分支已在远端，漫游数据完整；tag 被拒只会少一个书签，不影响 restore。
         this.#onWarn(`分支已推送，但 tag 推送被拒（不影响漫游）：${tagPush.stderr.trim() || `exit ${tagPush.code}`}`)
       }
+      await appendActivity(this.#root, {
+        ts: this.#clock(),
+        device: this.#deviceId,
+        kind: 'push',
+        detail: `origin/${this.#branch}`,
+      })
       return { pushed: true }
     }
+    await appendActivity(this.#root, {
+      ts: this.#clock(),
+      device: this.#deviceId,
+      kind: 'push',
+      detail: `failed：${String(lastError).slice(0, 160)}`,
+    })
     throw new SnapshotError('git-push-failed', `push 最终失败：${String(lastError)}`, lastError)
   }
 

@@ -48,6 +48,7 @@ import { SnapshotEngine, SnapshotError, type SnapshotAgentState } from './host/s
 import { runDoctor } from './host/doctor.js'
 import type { SnapshotTrigger } from './host/snapshot/manifest.js'
 import { RestoreEngine } from './host/snapshot/restore.js'
+import { appendActivity, describeActivity, readActivity } from './host/snapshot/activity.js'
 import { PoisonGuard } from './host/memory/poison.js'
 import { Importer } from './host/memory/importer.js'
 import { PitfallStore } from './host/memory/pitfall.js'
@@ -630,6 +631,16 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
 
       const outcome = await runtime.restore.restoreOnBoot()
       runtime.booted = true
+      // 恢复本身也进活动日志：别的设备 pull 下来就知道「这台在什么时候恢复到了哪份快照」，
+      // 不用去翻 git 历史。写失败不影响启动（appendActivity 内部吞掉错误）。
+      void appendActivity(root, {
+        ts: Date.now(),
+        device: runtime.deviceId,
+        kind: 'restore',
+        ...(outcome.snapshotId === undefined ? {} : { snapshotId: outcome.snapshotId }),
+        ...(outcome.files === undefined ? {} : { files: outcome.files }),
+        detail: outcome.status,
+      })
       if (outcome.status === 'ready') {
         // pull 到远端 journal 后重新对齐 Lamport 时钟：open() 时对齐的是本地水位，
         // 远端记录可能带更高 lc，不对齐会让本设备新事件被 readMerged 排到远端之前。
@@ -1256,6 +1267,13 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
           guard: () => runtime.guard,
           assertWritable: (operation: string) => barrier.assertWritable(operation),
           isEphemeral: (sessionId: string) => runtime.policies?.isEphemeral(sessionId) === true,
+          activity: async (limit: number, device?: string) =>
+            (
+              await readActivity(root, {
+                limit,
+                ...(device === undefined ? {} : { device }),
+              })
+            ).map(describeActivity),
           onWarn: warn,
         },
       )
