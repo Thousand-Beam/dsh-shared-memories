@@ -1,5 +1,21 @@
 # 更新日志
 
+## 0.6.10 — 2026-12-12
+
+### 修复
+
+- **0.3 的新会话入口绕过无痕**：`/side` 侧栏对话、IM 新建、会话续跑、导入的历史对话都不经过新建对话框，库里没有策略行，一律按「正常 + 增量」处理——默认无痕的用户在这些入口里说的话会被写进长期记忆，闸门连问的机会都没有。现在 `agent/created` 会给没有策略行的会话按配置补登记（`identity.defaultEphemeralForNewSessions`，默认关；关时一行都不写，行为与之前完全一致）。
+- **面板样式不随插件卸载回收**：`installConsoleStyles()` 改为返回卸载函数，由 `ctx.effect` 交给框架管生命周期，插件停用后 `<head>` 里不留孤儿 `<style>`；没有 `effect` 的老宿主退回原行为。
+
+### 变更
+
+- 市场条目改用固定文件名 `dsh-shared-memories.tgz` + `releases/latest/download/`：以后发版只覆盖同名资产，条目和安装命令都不必再改版本号。
+- `engines.dsh` 放宽到 `>=0.2.1-rc.3 <0.4.0`；已在 0.3.0-rc.1 上实测五个注入点全部 `active`。
+
+### 验证
+
+typecheck 0 错 · build exit 0 · `npm test` 239/239 · `self-test` 57/57 · `check:client` ✔
+
 ## 0.6.9 — 2026-12-12
 
 ### 修复

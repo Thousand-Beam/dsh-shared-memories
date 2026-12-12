@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3da639.svg?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933.svg?style=flat-square)](https://nodejs.org)
-[![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.2.1--rc.3-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
+[![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.2.1--rc.3%20%3C0.4-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
 [![Tests](https://img.shields.io/badge/tests-199%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
 [![CI](https://img.shields.io/github/actions/workflow/status/Thousand-Beam/dsh-shared-memories/ci.yml?branch=main&style=flat-square&label=ci)](../../actions)
 [![No CDN](https://img.shields.io/badge/frontend-%E9%9B%B6%E5%A4%96%E9%93%BE%E3%80%81%E9%9B%B6%20CDN-8957e5.svg?style=flat-square)](#控制台)
@@ -76,12 +76,15 @@ cold → pulling → verifying → replaying → ready
 ## 快速开始
 
 ```bash
-# 需要 Node >= 22.5（node:sqlite），DSH >= 0.2.1-rc.3
+# 需要 Node >= 22.5（node:sqlite），DSH >= 0.2.1-rc.3 且 < 0.4.0
 # 包未发布到公共 npm registry，从 GitHub Release 下载 tgz 后本地安装：
-# 1. 打开 https://github.com/Thousand-Beam/dsh-shared-memories/releases 下载最新 dsh-shared-memories-*.tgz
+# 1. 打开 https://github.com/Thousand-Beam/dsh-shared-memories/releases 下载最新 dsh-shared-memories.tgz
 # 2. 在 tgz 所在目录执行：
-npm i ./dsh-shared-memories-0.6.9.tgz
+npm i ./dsh-shared-memories.tgz
 ```
+
+插件市场里那条用的是固定文件名 **`dsh-shared-memories.tgz` + `releases/latest/download/`**，
+所以每次发版只覆盖同名资产，条目本身（和你的安装命令）都不用跟着改版本号。
 
 然后在 profile 的 `cordis.patch.yml` 里挂上（插件自带一份可直接用的 `cordis.patch.yml`）：
 
@@ -479,8 +482,8 @@ npm run self-test   # 第 ⑥ 段：新建会话继承同一人格，且用解�
 
 ## 兼容性
 
-- Node **≥ 22.5**（依赖内置 `node:sqlite`；更早的版本需要自行接 `node:sqlite` polyfill，走 `SqlDriver` 接口）。
-- DSH **≥ 0.2.1-rc.3**（`package.json` 的 `dsh.engines.dsh`）。宿主仍在 rc 阶段，插件贴的是 `systemPrompt.section()` / `slots` / `locale` 注入等内部 API——**升级 DSH 前先查本插件的兼容声明，别裸升**（内部 API 一改，插件可能失效或串台）。
+- Node **≥ 22.5**（依赖内置 `node:sqlite`；更早的版本需要自行接 `node:sqlite` polyfill，走 `SqlDriver` 接口）。DSH 0.3 自身要求 Node **≥ 24.22.3**，插件侧这个下限是给老宿主留的，不是重复声明。
+- DSH **≥ 0.2.1-rc.3，且 < 0.4.0**（`package.json` 的 `dsh.engines.dsh`）。已在 **0.3.0-rc.1** 上实测：五个注入点（`sidebar.panellist`、`sidebar.workspaces.session.menu.item`、`conversation.session.header.actions`、`sidebar.session.row.leading`、`shell.overlay`）全部 `active`，`doctor` 10 ok / 3 warn / 0 error。宿主仍在 rc 阶段，插件贴的是 `systemPrompt.section()` / `slots` / `locale` 注入等内部 API——**升级 DSH 前先查本插件的兼容声明，别裸升**（内部 API 一改，插件可能失效或串台）。
 - 平台：Windows / macOS / Linux 均可；`core.autocrlf` 由插件在快照仓库内强制为 `false`（否则 sha256 会被 CRLF 骗过）。
 - 多设备：journal 按设备文件分片，并发写入在 git 层是「文件并集」、天然无冲突；但人格/技能/画像等 `state/*.json` 是单一共享文件——两台机器产出**逐字节相同**的状态（同一逻辑状态）不会冲突；若真的各改了不同内容，git 会 add/add 冲突，进入「分叉停摆」（`push-diverged`，诚实降级），而不是静默后写覆盖。**此时一次 `git pull --rebase --autostash` 会停在冲突态**，需手工解决快照簿记（snapshot manifest）与状态文件的冲突后 `git add` + `git rebase --continue` 才能继续同步（其间该设备的新记忆滞留本地、不会丢）；同逻辑状态则无需手动、自动合并。建议同一时刻只让一台机器可写，其余以 `degraded-readonly` 只读，或避免同时改设置（记忆本体永不丢失，只有设置类状态有此风险）。
 

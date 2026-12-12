@@ -1,6 +1,6 @@
 {
   "name": "dsh-shared-memories",
-  "version": "0.6.9",
+  "version": "0.6.10",
   "description": "Git-native external brain and full-state roaming engine for DeepSeek Harness — snapshot on shutdown, restore on boot.",
   "keywords": [
     "dsh-plugin",
@@ -56,7 +56,7 @@
       ]
     },
     "engines": {
-      "dsh": ">=0.2.1-rc.3 <0.3.0 || >=0.2.2-rc.0 <0.3.0"
+      "dsh": ">=0.2.1-rc.3 <0.4.0"
     }
   },
   "scripts": {
