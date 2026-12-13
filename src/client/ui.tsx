@@ -86,15 +86,21 @@ export function EmotionChip(props: {
   title?: string
 }): ReactNode {
   if (props.placeholder === true) {
-    const className = props.onClick === undefined ? 'dsm-emo dsm-emo--dashed' : 'dsm-emo dsm-emo--dashed'
     return (
-      <button type='button' className={className} onClick={props.onClick} title={props.title} disabled={props.onClick === undefined}>
+      <button
+        type='button'
+        className='dsm-emo dsm-emo--dashed'
+        onClick={props.onClick}
+        title={props.title}
+        disabled={props.onClick === undefined}
+      >
         {props.text ?? '标注情感'}
       </button>
     )
   }
   const tone = EMOTION_CLASS[props.label] ?? 'neutral'
-  const content = props.text === undefined ? props.text : props.text
+  // 没有文案时至少要有一个字，否则渲染出一个空胶囊（只剩描边，看着像坏图）。
+  const content = props.text ?? props.label
   return (
     <button
       type='button'

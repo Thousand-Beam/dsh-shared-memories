@@ -548,14 +548,20 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
         detail: '没有会话挡住快照推送。',
       })
     } else {
+      const reason =
+        marker.reason === 'leak-check-failed'
+          ? '无痕巡检本身出错，按"可能有泄漏"处理'
+          : '这些会话名下有记忆痕迹'
+      const who =
+        marker.sessions.length > 0 ? `（${marker.sessions.join(', ')}）` : ''
       findings.push({
         id: 'ephemeral-gate',
         severity: 'warn',
         title: '快照被无痕闸门拦下，未推送远端',
         detail:
           `自 ${new Date(marker.at).toLocaleString('zh-CN')} 起，` +
-          `${marker.sessions.length} 个标了无痕的会话名下有记忆痕迹：${marker.sessions.join(', ')}。` +
-          '本地快照仍在写，但不会推送到远端。',
+          `${reason}${who}。本地快照仍在写，但不会推送到远端；` +
+          '闸门期间产生的本地提交会在放行后随下一次推送一并上传，所以这不是"暂时没事"。',
         fix: '在面板里把这些会话切回普通会话，或清理它们的记忆后重新保存；闸门放行后下一次快照自动恢复推送。',
       })
     }
@@ -583,7 +589,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     })
   }
 
-  // 12. 出厂铭文完整性。铭文是核心代码的一部分：删除破坏构建，改动让这里报警。
+  // 13. 出厂铭文完整性。铭文是核心代码的一部分：删除破坏构建，改动让这里报警。
   const inscriptionIntact =
     FACTORY_INSCRIPTION.length === EXPECTED_INSCRIPTION.length &&
     FACTORY_INSCRIPTION.every((line, i) => line === EXPECTED_INSCRIPTION[i])

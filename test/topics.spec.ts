@@ -43,3 +43,20 @@ test('主题：每个 id 都有中文名，且 id 不重复', () => {
   for (const id of ids) assert.notEqual(topicLabel(id), id, `主题 ${id} 缺中文名`)
   assert.equal(topicLabel('no-such-topic'), 'no-such-topic')
 })
+
+test('主题：英文按整词匹配，不因子串误挂', () => {
+  // 这条正文里只有 "async" 与 "digit"，没有任何同步或 git 操作。
+  const hit = topicsOf('This async helper only counts digits, nothing else')
+  assert.ok(!hit.includes('snapshot'), `async 不该命中 sync：${JSON.stringify(hit)}`)
+  assert.ok(!hit.includes('git'), `digit 不该命中 git：${JSON.stringify(hit)}`)
+
+  // 真整词仍然要命中。
+  const real = topicsOf('run git commit, then sync the branch')
+  assert.ok(real.includes('git'), `真 git 必须命中：${JSON.stringify(real)}`)
+  assert.ok(real.includes('snapshot'), `真 sync 必须命中：${JSON.stringify(real)}`)
+})
+
+test('主题：max=0 表示不要标签', () => {
+  assert.deepEqual(topicsOf('记忆 快照 插件', '', 0), [])
+  assert.equal(topicsOf('记忆 快照 插件', '', 1).length, 1)
+})

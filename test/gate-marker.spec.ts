@@ -17,8 +17,9 @@ test('闸门标记：写进去能原样读出来，清掉之后读不到', async
     assert.deepEqual(read?.sessions, marker.sessions)
     assert.equal(read?.reason, 'ephemeral-leak')
 
-    // 标记要落在 state/ 下，跟着仓库同步到别的设备。
-    const raw = await readFile(join(root, 'state', 'snapshot-gate.json'), 'utf8')
+    // 标记落在 .git/ 下：这是"本机此刻被谁挡着"的运行期状态，不该进快照、
+    // 也不该同步到别的设备（两台机器各自算各自的闸门）。
+    const raw = await readFile(join(root, '.git', 'dsh-snapshot-gate.json'), 'utf8')
     assert.match(raw, /ephemeral-leak/)
 
     await clearGateMarker(root)
@@ -34,8 +35,8 @@ test('闸门标记：写进去能原样读出来，清掉之后读不到', async
 test('闸门标记：坏文件与缺字段一律当没被挡住，不能因为一个坏文件停掉备份', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsm-gate-bad-'))
   try {
-    const bad = join(root, 'state', 'snapshot-gate.json')
-    await mkdir(join(root, 'state'), { recursive: true })
+    const bad = join(root, '.git', 'dsh-snapshot-gate.json')
+    await mkdir(join(root, '.git'), { recursive: true })
 
     await writeFile(bad, '{ this is not json', 'utf8')
     assert.equal(await readGateMarker(root), undefined)

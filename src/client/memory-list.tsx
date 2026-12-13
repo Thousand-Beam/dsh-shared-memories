@@ -86,10 +86,18 @@ export function MemoryView(): ReactNode {
     return `Agent · ${shortCode(agentId, 4)}`
   }
 
-  /** 类型/情感胶囊的候选集合：字典里有的一律列出（保证界面不出现英文枚举），
-   *  但只把"当前 Agent 真的有数据"的排前面，避免一排永远点不出结果的死胶囊。 */
-  const kindOptions = KIND_ORDER
-  const emotionOptions = EMOTION_ORDER
+  /** 类型/情感胶囊的候选集合：只列"当前 Agent 真的有数据"的，外加用户已经选中的
+   *  ——否则一排永远点不出结果的死胶囊（点完列表直接空），而选中项又必须留着才能取消。 */
+  const presentKinds = new Set(state.memories.map((card) => card.kind))
+  const presentEmotions = new Set(
+    state.memories.flatMap((card) => (card.emotion === null ? [] : [card.emotion.label])),
+  )
+  const kindOptions = KIND_ORDER.filter(
+    (kind) => presentKinds.has(kind) || state.filters.kinds.includes(kind),
+  )
+  const emotionOptions = EMOTION_ORDER.filter(
+    (emotion) => presentEmotions.has(emotion) || state.filters.emotions.includes(emotion),
+  )
 
   const toggleGlobal = async (): Promise<void> => {
     const next = !state.filters.global
@@ -134,7 +142,12 @@ export function MemoryView(): ReactNode {
       </div>
 
       {/* 概览先行：先看"有多少、都在讲什么"，再决定要不要翻条目 */}
-      <MemoryOverview state={state} onPickKind={(kind) => store.toggleFilterValue('kinds', kind)} onPickTopic={(id) => store.toggleFilterValue('topics', id)} />
+      <MemoryOverview
+        state={state}
+        visible={visible}
+        onPickKind={(kind) => store.toggleFilterValue('kinds', kind)}
+        onPickTopic={(id) => store.toggleFilterValue('topics', id)}
+      />
 
       {/* 工具条：检索范围 / 筛选门槛 / 结果计数 */}
       <div className='dsm-card dsm-card--flat'>
@@ -213,11 +226,11 @@ export function MemoryView(): ReactNode {
             ))}
           </div>
         </div>
-        {topicOptions.length === 0 ? null : (
+        {topicOptions.length === 0 && state.filters.topics.length === 0 ? null : (
           <div className='dsm-filter-block'>
             <span className='dsm-filter-label'>主题（按正文自动归类）</span>
             <div className='dsm-pill-row'>
-              {topicOptions.map((topic) => (
+              {[...new Set([...topicOptions, ...state.filters.topics])].map((topic) => (
                 <Pill
                   key={topic}
                   label={topicLabel(topic)}
@@ -419,29 +432,35 @@ function groupByKind(memories: MemoryCard[]): Array<{ kind: string; items: Memor
  */
 function MemoryOverview(props: {
   state: ConsoleState
+  /** 已过滤的集合：概览必须和下面的列表说同一件事（否则"类型分布 914"、
+   *  列表只有 12 条，用户第一反应是这页坏了）。 */
+  visible: readonly MemoryCard[]
   onPickKind: (kind: string) => void
   onPickTopic: (topic: string) => void
 }): ReactNode {
-  const { state } = props
-  const now = Date.now()
-  const active = state.memories.filter((card) => card.status === 'active')
-  const fresh = active.filter((card) => now - card.validFrom <= 7 * DAY).length
+  const { state, visible } = props
+  // 固定一次"现在"：写进 useMemo 依赖里每次都变，缓存等于没有；跨零点也不会自己刷，
+  // 但这是纯展示的"近 7 天"，下次进面板自然重算。
+  const [now] = useState(() => Date.now())
+  const active = visible.filter((card) => card.status === 'active')
+  // 与下面的"近 7 天写入"同口径：都算窗口内写入的全部状态，否则同一张卡两个数对不上。
+  const fresh = visible.filter((card) => now - card.validFrom <= 7 * DAY).length
   const sleeping = active.filter((card) => card.lastRecalledAt === 0).length
-  const forgotten = state.memories.filter((card) => card.status === 'forgotten').length
+  const forgotten = visible.filter((card) => card.status === 'forgotten').length
 
   const kindCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const card of state.memories) counts.set(card.kind, (counts.get(card.kind) ?? 0) + 1)
+    for (const card of visible) counts.set(card.kind, (counts.get(card.kind) ?? 0) + 1)
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
-  }, [state.memories])
+  }, [visible])
 
   const topicCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const card of state.memories) {
+    for (const card of visible) {
       for (const topic of card.topics) counts.set(topic, (counts.get(topic) ?? 0) + 1)
     }
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
-  }, [state.memories])
+  }, [visible])
 
   const days = useMemo(() => {
     const buckets = Array.from({ length: 7 }, (_, index) => {
@@ -449,7 +468,7 @@ function MemoryOverview(props: {
       start.setHours(0, 0, 0, 0)
       return { label: `${start.getMonth() + 1}/${start.getDate()}`, count: 0, from: start.getTime() }
     })
-    for (const card of state.memories) {
+    for (const card of visible) {
       for (let index = buckets.length - 1; index >= 0; index -= 1) {
         const bucket = buckets[index]
         if (bucket && card.validFrom >= bucket.from) {
@@ -459,7 +478,7 @@ function MemoryOverview(props: {
       }
     }
     return buckets
-  }, [state.memories, now])
+  }, [visible, now])
 
   const maxKind = Math.max(1, ...kindCounts.map(([, n]) => n))
   const maxDay = Math.max(1, ...days.map((day) => day.count))
@@ -478,7 +497,15 @@ function MemoryOverview(props: {
           <span className='dsm-filter-label'>类型分布（点一下筛选）</span>
           {kindCounts.length === 0 ? <span className='dsm-caption'>还没有记忆</span> : null}
           {kindCounts.map(([kind, count]) => (
-            <button key={kind} type='button' className='dsm-bar-row' onClick={() => props.onPickKind(kind)}>
+            <button
+              key={kind}
+              type='button'
+              className={
+                state.filters.kinds.includes(kind) ? 'dsm-bar-row dsm-bar-row--active' : 'dsm-bar-row'
+              }
+              aria-pressed={state.filters.kinds.includes(kind)}
+              onClick={() => props.onPickKind(kind)}
+            >
               <span className='dsm-bar-label'>{kindLabel(kind)}</span>
               <span className='dsm-bar-track'>
                 <span className='dsm-bar-fill' style={{ width: `${Math.round((count / maxKind) * 100)}%` }} />
@@ -493,7 +520,12 @@ function MemoryOverview(props: {
           <div className='dsm-pill-row'>
             {topicCounts.length === 0 ? <span className='dsm-caption'>暂无主题</span> : null}
             {topicCounts.map(([topic, count]) => (
-              <Pill key={topic} label={`${topicLabel(topic)} · ${count}`} onClick={() => props.onPickTopic(topic)} />
+              <Pill
+                key={topic}
+                label={`${topicLabel(topic)} · ${count}`}
+                active={state.filters.topics.includes(topic)}
+                onClick={() => props.onPickTopic(topic)}
+              />
             ))}
           </div>
           <span className='dsm-filter-label' style={{ marginTop: 10 }}>近 7 天写入</span>

@@ -103,12 +103,13 @@ function NavGlyph(props: { kind: ViewKey }): ReactNode {
   }
   if (props.kind === 'settings') {
     // 设置：两条滑杆（横线 + 圆钮），和"规则清单"区分开。
+    // 圆钮不挖洞（不填底色）：导航项在悬停/选中时底色会变，填 --dsm-bg 会留两个白斑。
     return createElement(
       'svg',
       common,
       createElement('path', { d: 'M4 8.5h16M4 15.5h16' }),
-      createElement('circle', { cx: 9, cy: 8.5, r: 2.3, fill: 'var(--dsm-bg, transparent)' }),
-      createElement('circle', { cx: 15, cy: 15.5, r: 2.3, fill: 'var(--dsm-bg, transparent)' }),
+      createElement('circle', { cx: 9, cy: 8.5, r: 2.3, fill: 'none' }),
+      createElement('circle', { cx: 15, cy: 15.5, r: 2.3, fill: 'none' }),
     )
   }
   return createElement(
@@ -432,6 +433,8 @@ function Panel(): ReactNode {
               type='button'
               className='dsm-pill'
               data-active={state.view === item.key}
+              title={item.hint}
+              aria-current={state.view === item.key ? 'page' : undefined}
               onClick={() => store.setView(item.key)}
             >
               {item.label}

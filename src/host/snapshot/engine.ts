@@ -170,7 +170,7 @@ export class SnapshotEngine {
   readonly #deviceId: string
   readonly #git: GitRunner
   readonly #schemaVersion: number
-  readonly #keep: number
+  #keep: number
   readonly #pinProtected: boolean
   readonly #maxBytes: number
   readonly #remote: string
@@ -528,7 +528,16 @@ export class SnapshotEngine {
    * 滑窗清理：保留最近 `keep` 个（按 snapshotId 字典序 = 时间序），
    * Pin 过的一律跳过。删 tag 的同时删目录，并提交这次清理。
    */
-  async rotate(): Promise<{ removed: string[]; kept: string[] }> {
+  /**
+   * 运行期改保留数量。设置页把 `snapshot.keep` 改小后要立刻生效——`#keep` 是构造时
+   * 拷进来的快照，不回写它就得重启插件才生效（真机反馈："改了数字没反应"）。
+   */
+  applyKeep(keep: number): void {
+    if (!Number.isFinite(keep)) return
+    this.#keep = Math.max(1, Math.floor(keep))
+  }
+
+  async rotate(options: { pruneRemoteTags?: boolean } = {}): Promise<{ removed: string[]; kept: string[] }> {
     // 只 prune 本机的快照：快照 id 以 `-<deviceId>` 结尾（v0.4.1 起），他机目录与
     // tag 属于他机的账本。若连他机的一起删，每次 snapshot 都会生成「删掉别的设备
     // 快照」的提交，两台设备互相剪除 → 必然分叉（终审 P1-④）。他机目录保留在本机
@@ -586,7 +595,10 @@ export class SnapshotEngine {
     // 明文永远可达——`git gc --aggressive --prune=now` 也清不掉（tag 使提交保持可达）。
     // 把删除推到远端，让「逻辑删除」在远端同样生效；真正的历史物理擦除仍靠 opt-in
     // filter-repo（README「销毁」两档：逻辑删除默认 / 物理擦除可选）。
-    if (removed.length > 0 && this.#remote.trim()) {
+    // `pruneRemoteTags === false`：本次快照明令不推远端（无痕闸门），那就连"删远端
+    // tag"这种远端写也不做——停推送期间还去写远端，既违背语义，也会在闸门静默期
+    // 制造「删除远端 tag 失败」的噪音。远端 tag 留到闸门放行后的那次 rotate 补删。
+    if (options.pruneRemoteTags !== false && removed.length > 0 && this.#remote.trim()) {
       const remoteTags = removed.map((id) => `snap/${id}`)
       const del = await this.#git.run(['push', 'origin', '--delete', ...remoteTags])
       if (
@@ -643,7 +655,8 @@ export class SnapshotEngine {
     const { commit, tag, manifest: finalManifest } = await this.commit(manifest)
 
     // 注意顺序：先 rotate 再 push，这样推送的就是"已经清理干净"的状态。
-    const { removed } = await this.rotate()
+    // push:false 时 rotate 只清本地 tag，别去删远端（见 rotate 的注释）。
+    const { removed } = await this.rotate({ pruneRemoteTags: options.push !== false })
     // push 失败不致命：本地快照（capture + commit）已经落地有效，推送只是同步到远端。
     // 若把 push 失败抛成整个快照失败，上层 idle 防抖会因 lastSnapshotAt 未刷新而疯狂重试，
     // 每次重试又 push 失败，git 操作拖死 agent（真机事故：思考 5 分钟无响应）。

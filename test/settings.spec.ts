@@ -22,8 +22,10 @@ import test from 'node:test'
 import {
   SettingsError,
   loadOverrides,
+  mergePatch,
   normalizeValue,
   parsePatch,
+  resolveValues,
   saveOverrides,
 } from '../src/host/settings-overrides.js'
 import {
@@ -88,11 +90,33 @@ test('③ 坏文件：JSON 坏了 / values 不是对象 → 当没有（不抛�
 
 test('④ parsePatch：null 表示恢复默认，越界抛 SettingsError', () => {
   // null 必须活着传到下层：它就是"把这条从覆盖层删掉"的信号。
-  assert.deepEqual(parsePatch({ 'snapshot.keep': null }), { 'snapshot.keep': null })
-  assert.deepEqual(parsePatch({ 'snapshot.keep': 7, unknown: 1 }), { 'snapshot.keep': 7 })
+  assert.deepEqual(parsePatch({ 'snapshot.keep': null }).patch, { 'snapshot.keep': null })
+  assert.deepEqual(parsePatch({ 'snapshot.keep': 7, unknown: 1 }).patch, { 'snapshot.keep': 7 })
+  assert.equal(parsePatch({ 'snapshot.keep': 7, unknown: 1 }).recognized, 1, '只数认得的键')
+  assert.equal(parsePatch({ unknown: 1 }).recognized, 0, '空提交要能被识别出来，别去重写文件')
   assert.throws(() => parsePatch({ 'snapshot.keep': 999 }), (error: unknown) => {
     return error instanceof SettingsError && error.code === 'bad-setting-value'
   })
+})
+
+test('⑥ 合并与解析：null 删键、未知名忽略、生效值回落基线', () => {
+  const baseline = {
+    'sync.intervalSec': 300,
+    'snapshot.keep': 5,
+    'memory.consolidate.intervalMinutes': 60,
+    'isolation.allowGlobalSearch': false,
+  } as const
+  const merged = mergePatch(
+    { 'snapshot.keep': 9, 'sync.intervalSec': 600 },
+    { 'snapshot.keep': null, unknown: 42 } as never,
+  )
+  assert.deepEqual(merged, { 'sync.intervalSec': 600 }, 'null 删键、未知键不进来')
+  assert.deepEqual(
+    resolveValues(baseline, merged),
+    { ...baseline, 'sync.intervalSec': 600 },
+    '缺的键回落基线',
+  )
+  assert.deepEqual(resolveValues(baseline, {}), { ...baseline }, '没有覆盖时就是配置文件本身')
 })
 
 /**
@@ -116,20 +140,18 @@ async function startSettingsServer(root: string): Promise<{
   }
 
   const read = (): SettingsPayload => {
-    const values = loadOverrides(root).values
     const baseline: SettingsPayload['baseline'] = {
       'sync.intervalSec': 300,
       'snapshot.keep': 5,
       'memory.consolidate.intervalMinutes': 60,
       'isolation.allowGlobalSearch': false,
     }
-    const effective = { ...baseline, ...values }
+    const stored = loadOverrides(root).values
     return {
-      values: effective,
+      values: resolveValues(baseline, stored),
       baseline,
-      overridden: (Object.keys(values) as SettingsPayload['overridden'][number][]).filter(
-        (key) => values[key] !== baseline[key],
-      ),
+      // 与生产一致：按"文件里有没有这个键"判定，而不是比数值。
+      overridden: Object.keys(stored) as SettingsPayload['overridden'],
       specs: [
         { key: 'sync.intervalSec', kind: 'int', min: 30, max: 86_400, label: '间隔', hint: '' },
         { key: 'snapshot.keep', kind: 'int', min: 1, max: 50, label: '保留', hint: '' },
@@ -141,13 +163,8 @@ async function startSettingsServer(root: string): Promise<{
     barrier: { assertWritable: () => undefined },
     readSettings: read,
     updateSettings: (patch: Parameters<NonNullable<MemoriesApiDeps['updateSettings']>>[0]) => {
-      const next = { ...loadOverrides(root).values }
-      for (const [key, value] of Object.entries(patch)) {
-        const typed = key as keyof SettingsPayload['values']
-        if (value === null || value === undefined) delete next[typed]
-        else next[typed] = value
-      }
-      saveOverrides(root, next)
+      const next = mergePatch(loadOverrides(root).values, patch)
+      if (Object.keys(patch).length > 0) saveOverrides(root, next)
       return read()
     },
   } as unknown as MemoriesApiDeps
@@ -205,6 +222,26 @@ test('⑤ 路由：GET 有基线；POST 越界 400、正常 200、null 恢复默
     assert.equal(afterReset.data.values['snapshot.keep'], 5, '恢复默认应回到基线')
     assert.deepEqual(afterReset.data.overridden, [], '覆盖名单要清空')
     assert.deepEqual(loadOverrides(root).values, {}, '文件里那条键要真的消失')
+
+    // 存成"等于基线"的值也算覆盖：否则这个键会变成删不掉的僵尸键，
+    // 界面上连「恢复默认」都不给，用户永远不知道自己覆盖过。
+    const same = await fetch(`${base}/settings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ 'snapshot.keep': 5 }),
+    })
+    assert.equal(same.status, 200)
+    assert.deepEqual(((await same.json()) as { data: SettingsPayload }).data.overridden, ['snapshot.keep'])
+
+    // 全是不认得的键：200，但文件一个字节都不该动。
+    const before = await readFile(join(root, 'settings-overrides.json'), 'utf8')
+    const unknown = await fetch(`${base}/settings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ legacy: 1 }),
+    })
+    assert.equal(unknown.status, 200)
+    assert.equal(await readFile(join(root, 'settings-overrides.json'), 'utf8'), before)
   } finally {
     await close()
     await rm(root, { recursive: true, force: true })

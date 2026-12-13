@@ -47,6 +47,8 @@ import {
   SPECS as SETTING_SPECS,
   SettingsError,
   loadOverrides,
+  mergePatch,
+  resolveValues,
   saveOverrides,
   type SettingKey,
   type SettingValue,
@@ -313,12 +315,13 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
   const applyOverrideValues = (values: Partial<Record<SettingKey, SettingValue>>): void => {
     // 缺的键回落基线：用户点「恢复默认」时必须真的回到配置文件里的值，
     // 不能只是"不再覆盖"却保留着上一次写进内存的旧数。
-    runtime.intervalSec = (values['sync.intervalSec'] ?? settingBaseline['sync.intervalSec']) as number
-    config.snapshot.keep = (values['snapshot.keep'] ?? settingBaseline['snapshot.keep']) as number
-    config.memory.consolidate.intervalMinutes = (values['memory.consolidate.intervalMinutes'] ??
-      settingBaseline['memory.consolidate.intervalMinutes']) as number
-    config.isolation.allowGlobalSearch = (values['isolation.allowGlobalSearch'] ??
-      settingBaseline['isolation.allowGlobalSearch']) as boolean
+    const resolved = resolveValues(settingBaseline, values)
+    runtime.intervalSec = resolved['sync.intervalSec'] as number
+    config.snapshot.keep = resolved['snapshot.keep'] as number
+    config.memory.consolidate.intervalMinutes = resolved['memory.consolidate.intervalMinutes'] as number
+    config.isolation.allowGlobalSearch = resolved['isolation.allowGlobalSearch'] as boolean
+    // 快照引擎在构造时把 keep 拷进私有字段，光改 config 它不会跟着变。
+    runtime.snapshots?.applyKeep?.(config.snapshot.keep)
   }
 
   /** 启动时套一次：读不出来的文件当没配过（见 settings-overrides.ts 的约定）。 */
@@ -386,37 +389,42 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       warn(`恢复未就绪（${barrier.phase}），跳过 ${trigger} 快照`)
       return undefined
     }
+    // 合并判重要放在巡检之前：N 个 agent/disposed 同时收尾时，不能每个都去扫一遍全库。
+    if (runtime.snapshotInFlight) return runtime.snapshotInFlight
+
     // 无痕闸门（快照侧）：无痕会话名下出现任何记忆痕迹，说明上游闸门漏了。
     // 真正的边界是"别推上去"——推上去就删不干净了。但**本地快照照做**：这些字节本来
     // 就躺在本地磁盘上，多一份 commit 不扩大暴露面；而整条链路跳过会让备份永久停摆
     //（真机事故：主会话被误标无痕后，快照停了 22 天，doctor 只报「时钟偏移 31757 分钟」）。
-    let gateBlocked = false
+    //
+    // 代价要说清楚：闸门期间产生的本地提交，会在放行后的下一次推送里一并上传。所以
+    // 命中不是"没事了"，而是一个必须尽快处理的告警——doctor 的 `ephemeral-gate`
+    // 就是为它存在的。
+    let gate: { reason: string; sessions: readonly string[] } | undefined
     try {
       const ghosts = runtime.policies?.ephemeralSessions(workspaceId) ?? []
       const leaked = ghosts.length > 0 && runtime.db ? ephemeralLeaks(runtime.db, workspaceId, ghosts) : []
-      if (leaked.length > 0) {
-        gateBlocked = true
-        await writeGateMarker(root, { at: Date.now(), sessions: leaked, reason: 'ephemeral-leak' })
-        // D-08：manual 时把泄漏清单带回 400（SnapshotError → statusOf 400），别让用户
-        // 面对一句"保存失败"却不知道是哪几个会话在漏。其他触发源（关机/定时/空闲）
-        // 不是用户主动操作，抛错会打断链路，改为"只做本地快照 + 节流告警"。
-        const detail =
-          `无痕会话出现记忆痕迹（${leaked.join(', ')}）；请先清理这些会话的记忆，或关闭其无痕状态后再保存`
-        if (trigger === 'manual') throw new SnapshotError('ephemeral-leak', detail)
-        const now = Date.now()
-        if (now - lastGateWarnAt > 10 * 60_000) {
-          lastGateWarnAt = now
-          warn(`无痕闸门命中（${leaked.join(', ')}）：${trigger} 快照只落本地、不推送远端`)
-        }
-      } else {
-        await clearGateMarker(root)
-      }
+      if (leaked.length > 0) gate = { reason: 'ephemeral-leak', sessions: leaked }
     } catch (cause) {
-      if (cause instanceof SnapshotError) throw cause
-      warn(`无痕巡检失败，跳过 ${trigger} 快照以求稳：${cause instanceof Error ? cause.message : String(cause)}`)
-      return undefined
+      // 巡检本身坏了也要留痕：静默跳过正是 22 天停摆的形态，不能换个入口再来一次。
+      gate = { reason: 'leak-check-failed', sessions: [] }
+      warn(`无痕巡检失败：${cause instanceof Error ? cause.message : String(cause)}`)
     }
-    if (runtime.snapshotInFlight) return runtime.snapshotInFlight
+
+    if (gate) {
+      await writeGateMarker(root, { at: Date.now(), sessions: gate.sessions, reason: gate.reason }, warn)
+      const now = Date.now()
+      if (now - lastGateWarnAt > 10 * 60_000) {
+        lastGateWarnAt = now
+        warn(
+          gate.reason === 'ephemeral-leak'
+            ? `无痕闸门命中（${gate.sessions.join(', ')}）：${trigger} 快照只落本地、不推送远端；详见 doctor 的 ephemeral-gate`
+            : `${trigger} 快照只落本地、不推送远端：无痕巡检没能完成，先按"可能有泄漏"处理`,
+        )
+      }
+    } else {
+      await clearGateMarker(root, warn)
+    }
 
     // 空闲快照额外加一道"有没有新东西"的判断：没写新记忆就不提交空快照。
     const run = (async () => {
@@ -428,12 +436,15 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       // 写闸门：先让已排队的 journal 写入落盘，再在闸门内完成 capture→commit，
       // 防止 manifest 里的 sha256 与 git add -A 实际提交的磁盘内容脱节。
       const journal = runtime.journal
-      if (journal) await journal.flush()
+      try {
+        if (journal) await journal.flush()
+      } catch (cause) {
+        // flush 失败不能把 snapshotInFlight 变成 rejected promise：三处 `void snapshotNow(...)`
+        // 会把它冒成 unhandled rejection，node 直接按错误退出。
+        warn(`快照前 flush journal 失败：${cause instanceof Error ? cause.message : String(cause)}`)
+      }
       const snapshot = () =>
-        runtime.snapshots!.snapshot(
-          trigger,
-          gateBlocked ? { push: false, pushSkipReason: 'ephemeral-gate' } : {},
-        )
+        runtime.snapshots!.snapshot(trigger, gate ? { push: false, pushSkipReason: 'ephemeral-gate' } : {})
       return (journal ? journal.withGate(snapshot) : snapshot())
         .then(async (result) => {
           runtime.lastSnapshotAt = Date.now()
@@ -460,7 +471,17 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     runtime.snapshotInFlight = run.finally(() => {
       runtime.snapshotInFlight = undefined
     })
-    return runtime.snapshotInFlight
+    const result = await runtime.snapshotInFlight
+    // D-08：manual 命中闸门仍然把清单带回 400，但**本地快照已经拍完了**——
+    // 先落盘再报错，用户不会因为一次误标无痕而丢掉这一轮备份。
+    if (gate && trigger === 'manual') {
+      const detail =
+        gate.reason === 'ephemeral-leak'
+          ? `无痕会话出现记忆痕迹（${gate.sessions.join(', ')}）；本地快照已保存、未推送远端。请先清理这些会话的记忆，或关闭其无痕状态后再保存`
+          : '无痕巡检没能完成，本地快照已保存、未推送远端；请查看 doctor 的 ephemeral-gate 后重试'
+      throw new SnapshotError('ephemeral-leak', detail)
+    }
+    return result
   }
 
   let syncInFlight: Promise<void> | undefined
@@ -749,18 +770,20 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       overridden: SettingKey[]
       specs: typeof SETTING_SPECS
     } => {
-      const values: Record<SettingKey, SettingValue> = {
+      // 生效值从内存读（改了立刻生效），"是否覆盖"从**文件里的键**判定：
+      // 只比数值的话，把某键存成等于基线的值后它就变成删不掉的僵尸键，
+      // 界面上连「恢复默认」都不给。
+      const values = resolveValues(settingBaseline, {
         'sync.intervalSec': runtime.intervalSec,
         'snapshot.keep': config.snapshot.keep,
         'memory.consolidate.intervalMinutes': config.memory.consolidate.intervalMinutes,
         'isolation.allowGlobalSearch': config.isolation.allowGlobalSearch,
-      }
+      })
+      const stored = loadOverrides(root).values
       return {
         values,
         baseline: settingBaseline,
-        overridden: SETTING_SPECS.filter((spec) => values[spec.key] !== settingBaseline[spec.key]).map(
-          (spec) => spec.key,
-        ),
+        overridden: SETTING_SPECS.filter((spec) => stored[spec.key] !== undefined).map((spec) => spec.key),
         specs: SETTING_SPECS,
       }
     }
@@ -772,13 +795,10 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     const updateSettings = (
       patch: Partial<Record<SettingKey, SettingValue | null>>,
     ): ReturnType<typeof readSettings> => {
-      const next: Partial<Record<SettingKey, SettingValue>> = { ...loadOverrides(root).values }
-      for (const [key, value] of Object.entries(patch)) {
-        const typed = key as SettingKey
-        if (value === null || value === undefined) delete next[typed]
-        else next[typed] = value as SettingValue
-      }
-      saveOverrides(root, next)
+      const next = mergePatch(loadOverrides(root).values, patch)
+      // 空 patch（或全是未知键）不该触发一次落盘：前端每次开面板都会拉一次设置，
+      // 没有改动却重写文件只会制造无谓的 mtime 变化。
+      if (Object.keys(patch).length > 0) saveOverrides(root, next)
       const beforeInterval = runtime.intervalSec
       applyOverrideValues(next)
       if (runtime.intervalSec !== beforeInterval) applyInterval(runtime.intervalSec)

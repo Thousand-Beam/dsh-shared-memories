@@ -111,6 +111,62 @@ export function topicLabel(id: string): string {
   return BY_ID.get(id)?.label ?? id
 }
 
+const ASCII_WORD = /^[\x20-\x7e]+$/
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * 一个词在 haystack 里算几次（最多 3 次）。
+ *
+ * 拉丁词必须整词命中：`git` 不该被 `digit` 命中、`ui` 不该被 `build` 命中、`sync`
+ * 不该被 `async` 命中。此前用裸 `indexOf`，一条含 "digit" 的记忆会被挂上「Git」主题，
+ * 点这个主题又会把无关记忆滤进来。
+ *
+ * 中文没有空格分词，只能继续按子串算：`记忆库` 必须能命中「记忆」，
+ * 硬加汉字边界会把最常见的一组词（记忆库/快照同步/插件开发）全部漏掉。
+ * 中文侧的噪声靠加权与"最多 3 个标签"压住，不靠切断词。
+ */
+function countWord(haystack: string, word: string): number {
+  if (word === '') return 0
+  if (ASCII_WORD.test(word)) {
+    // 预编译在 MATCHERS 里做，这里只留兜底分支。
+    const re = new RegExp(`(?<![a-z0-9_])${escapeRegExp(word)}(?![a-z0-9_])`, 'g')
+    let hits = 0
+    while (hits < 3 && re.exec(haystack) !== null) hits += 1
+    return hits
+  }
+  let hits = 0
+  let from = 0
+  while (hits < 3) {
+    const at = haystack.indexOf(word, from)
+    if (at < 0) break
+    hits += 1
+    from = at + word.length
+  }
+  return hits
+}
+
+interface RuleMatcher {
+  readonly id: string
+  readonly order: number
+  readonly words: ReadonlyArray<{ readonly needle: string; readonly regex?: RegExp }>
+}
+
+const MATCHERS: ReadonlyArray<RuleMatcher> = TOPIC_RULES.map((rule, order) => ({
+  id: rule.id,
+  order,
+  words: rule.words
+    .filter((word) => word !== '')
+    .map((word) => {
+      const needle = word.toLowerCase()
+      return ASCII_WORD.test(needle)
+        ? { needle, regex: new RegExp(`(?<![a-z0-9_])${escapeRegExp(needle)}(?![a-z0-9_])`, 'g') }
+        : { needle }
+    }),
+}))
+
 /**
  * 从正文 + subjectKey 推导主题，最多 `max` 个。
  *
@@ -124,25 +180,24 @@ export function topicsOf(text: string, subjectKey = '', max = 3): string[] {
   const keySegment = subjectKey.toLowerCase()
 
   const scored: Array<{ id: string; score: number; order: number }> = []
-  TOPIC_RULES.forEach((rule, order) => {
+  for (const rule of MATCHERS) {
     let score = 0
     for (const word of rule.words) {
-      if (!word) continue
-      const needle = word.toLowerCase()
-      let from = 0
       let hits = 0
-      // 统计出现次数，最多记 3 次：一条记忆里重复十次"测试"也不该压过别的主轴。
-      while (hits < 3) {
-        const at = haystack.indexOf(needle, from)
-        if (at < 0) break
-        hits += 1
-        from = at + needle.length
+      if (word.regex) {
+        // 统计出现次数，最多记 3 次：一条记忆里重复十次"测试"也不该压过别的主轴。
+        word.regex.lastIndex = 0
+        while (hits < 3 && word.regex.exec(haystack) !== null) hits += 1
+      } else {
+        hits = countWord(haystack, word.needle)
       }
-      if (hits > 0) score += hits + (keySegment.includes(needle) ? 2 : 0)
+      if (hits > 0) score += hits + (keySegment.includes(word.needle) ? 2 : 0)
     }
-    if (score > 0) scored.push({ id: rule.id, score, order })
-  })
+    if (score > 0) scored.push({ id: rule.id, score, order: rule.order })
+  }
 
   scored.sort((a, b) => (b.score - a.score) || (a.order - b.order))
-  return scored.slice(0, Math.max(1, max)).map((item) => item.id)
+  // `max = 0` 的意思是"不要标签"，不能被 Math.max(1, …) 强行给一个。
+  const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 3
+  return scored.slice(0, limit).map((item) => item.id)
 }

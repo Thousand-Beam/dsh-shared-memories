@@ -33,6 +33,22 @@ export interface ApiError {
   data?: unknown
 }
 
+/**
+ * 真正抛出去的异常。此前 `request` 抛的是普通对象，所有 `instanceof Error` 的兜底
+ * 分支都取到通用文案，服务端 400 里写清楚的原因（"同步间隔不能小于 30 秒"之类）
+ * 全被吞成"操作失败"。现在它是 Error 的子类，同时保留 `code` / `data` 供分支判断。
+ */
+export class ApiFailure extends Error implements ApiError {
+  readonly code: string
+  readonly data?: unknown
+  constructor(code: string, message: string, data?: unknown) {
+    super(message)
+    this.name = 'ApiFailure'
+    this.code = code
+    if (data !== undefined) this.data = data
+  }
+}
+
 /** doctor 自检报告（前端展示用，与 src/host/doctor.ts 的 DoctorReport 对齐）。 */
 export interface DoctorFindingDto {
   id: string
@@ -68,9 +84,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const text = await response.text()
   const payload = text ? (safeJson(text) as { ok?: boolean; data?: unknown; error?: ApiError }) : {}
   if (!response.ok || payload.ok === false) {
-    const err: ApiError = payload.error ?? { code: `http-${response.status}`, message: text.slice(0, 300) }
-    if (payload.data !== undefined) err.data = payload.data
-    throw err
+    const err = payload.error
+    throw new ApiFailure(
+      err?.code ?? `http-${response.status}`,
+      err?.message ?? text.slice(0, 300),
+      payload.data ?? err?.data,
+    )
   }
   return payload.data as T
 }
@@ -356,8 +375,8 @@ export const api = {
     }),
 }
 
-function toApiError(code: string, error: unknown): ApiError {
-  return { code, message: error instanceof Error ? error.message : String(error) }
+function toApiError(code: string, error: unknown): ApiFailure {
+  return new ApiFailure(code, error instanceof Error ? error.message : String(error))
 }
 
 function safeJson(text: string): unknown {

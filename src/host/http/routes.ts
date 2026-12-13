@@ -570,12 +570,17 @@ async function dispatch(
       deps.barrier.assertWritable('settings-update')
       const body = await readJson(req)
       let patch: Partial<Record<SettingKey, SettingValue | null>>
+      let recognized = 0
       try {
-        patch = parsePatch(body)
+        const parsed = parsePatch(body)
+        patch = parsed.patch
+        recognized = parsed.recognized
       } catch (error) {
         if (error instanceof SettingsError) throw new ApiError(error.code, error.message, 400)
         throw error
       }
+      // 一个认得的键都没有：别去重写文件，直接把当前值回给前端。
+      if (recognized === 0) return sendJson(res, 200, ok(update({})))
       try {
         return sendJson(res, 200, ok(update(patch)))
       } catch (error) {
@@ -593,7 +598,14 @@ async function dispatch(
       if (seconds < 30) throw new ApiError('bad-interval', '同步间隔不能小于 30 秒')
       // D-15：上限与 config Schema（max 86_400）对齐，此前 86401 也能写入、Schema 校验形同虚设。
       if (seconds > 86_400) throw new ApiError('bad-interval', '同步间隔不能大于 86400 秒（24 小时）')
-      deps.setIntervalSec(seconds)
+      // 统一走设置通道：只改 `runtime.intervalSec` 的话，下一次 /settings POST 会用
+      // overrides 里的旧值把它拉回去（保存 A 键撤销 B 键）。这里直接写 overrides。
+      const update = deps.updateSettings
+      if (update) {
+        update({ 'sync.intervalSec': seconds })
+      } else {
+        deps.setIntervalSec(seconds)
+      }
       return sendJson(res, 200, ok({ intervalSec: seconds }))
     }
     if (method === 'POST' && path === '/import') {

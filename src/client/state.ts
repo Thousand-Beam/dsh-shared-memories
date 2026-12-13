@@ -187,6 +187,9 @@ export class ConsoleStore {
       policy: null,
       distill: null,
       status: 'loading',
+      // 筛选条件也是"这个 Agent 的视图"的一部分：主题胶囊是由当前 memories 现算的，
+      // 切走后胶囊消失但 filters.topics 还生效，列表会空且用户找不到开关取消。
+      filters: { ...INITIAL_STATE.filters },
     })
     this.#agentListener?.(agentId)
   }

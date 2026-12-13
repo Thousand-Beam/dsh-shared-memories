@@ -7,6 +7,9 @@
  *
  * 草稿态：改完不立刻提交，离开分区即丢弃。保存后按服务端返回的生效值覆盖草稿，
  * 而不是照抄本地输入：真值以宿主为准（例如它把 30.7 截成 30）。
+ *
+ * 数值草稿存**字符串**：`Number('') === 0`，存数字的话用户清空输入框会被回填成 0，
+ * 保存必被服务端拒；字符串可以留住"空"这个中间态，保存时再判。
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -30,15 +33,38 @@ interface SettingsDto {
   specs: SpecDto[]
 }
 
-type Draft = Record<string, number | boolean>
+/** 把生效值同步进 store，免得侧栏/徽标还显示 bootstrap 时的旧数。 */
+function badgePatch(next: SettingsDto): { snapshotKeep: number; allowGlobalSearch: boolean } {
+  const keep = next.values['snapshot.keep'] ?? next.baseline['snapshot.keep'] ?? 5
+  const global =
+    next.values['isolation.allowGlobalSearch'] ?? next.baseline['isolation.allowGlobalSearch'] ?? false
+  return { snapshotKeep: Number(keep), allowGlobalSearch: global === true }
+}
 
-function draftOf(payload: SettingsDto): Draft {
-  const next: Draft = {}
+/** 布尔直接存 boolean；整数存输入框里的原文。 */
+type Draft = Record<string, string | boolean>
+
+function draftOf(payload: SettingsDto, previous?: Draft): Draft {
+  const next: Draft = { ...(previous ?? {}) }
   for (const spec of payload.specs) {
     const value = payload.values[spec.key]
-    if (value !== undefined) next[spec.key] = value
+    if (value === undefined) continue
+    next[spec.key] = spec.kind === 'bool' ? value === true : String(value)
   }
   return next
+}
+
+/** 草稿里这一项改成什么样了：`undefined` 表示不是合法值。 */
+function parseDraft(spec: SpecDto, raw: string | boolean | undefined): number | boolean | undefined {
+  if (spec.kind === 'bool') return raw === true
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (text === '') return undefined
+  const value = Number(text)
+  if (!Number.isFinite(value)) return undefined
+  const int = Math.trunc(value)
+  if (spec.min !== undefined && int < spec.min) return undefined
+  if (spec.max !== undefined && int > spec.max) return undefined
+  return int
 }
 
 export function SettingsView(): ReactNode {
@@ -55,7 +81,7 @@ export function SettingsView(): ReactNode {
       .then((next) => {
         if (!alive) return
         setPayload(next)
-        setDraft(draftOf(next))
+        setDraft((prev) => draftOf(next, prev))
       })
       .catch((cause: unknown) => {
         if (!alive) return
@@ -70,7 +96,14 @@ export function SettingsView(): ReactNode {
     if (!payload) return [] as string[]
     return payload.specs
       .map((spec) => spec.key)
-      .filter((key) => draft[key] !== payload.values[key])
+      .filter((key) => {
+        const spec = payload.specs.find((item) => item.key === key)
+        if (!spec) return false
+        const current = payload.values[key]
+        return spec.kind === 'bool'
+          ? (draft[key] === true) !== (current === true)
+          : String(draft[key] ?? '') !== String(current ?? '')
+      })
   }, [draft, payload])
 
   if (error) {
@@ -97,17 +130,25 @@ export function SettingsView(): ReactNode {
 
   const save = async (): Promise<void> => {
     if (changed.length === 0) return
-    setBusy(true)
     // 只发改过的键：全部发一遍会把「恢复默认」的语义冲掉（没改的键不该被写进覆盖层）。
     const patch: Record<string, number | boolean> = {}
     for (const key of changed) {
-      const value = draft[key]
-      if (value !== undefined) patch[key] = value
+      const spec = payload.specs.find((item) => item.key === key)
+      if (!spec) continue
+      const value = parseDraft(spec, draft[key])
+      if (value === undefined) {
+        store.toast('error', `${spec.label} 需要 ${spec.min ?? 0} 到 ${spec.max ?? '∞'} 之间的整数`)
+        return
+      }
+      patch[key] = value
     }
+    setBusy(true)
     try {
       const next = await api.saveSettings(patch)
       setPayload(next)
-      setDraft(draftOf(next))
+      // 只把服务端回来的这几项合并进草稿：整锅覆盖会把用户还没保存的其它输入静默丢掉。
+      setDraft((prev) => draftOf(next, prev))
+      store.patch(badgePatch(next))
       store.toast('ok', '已保存，本次运行立即生效')
     } catch (cause) {
       store.toast('error', cause instanceof Error ? cause.message : '保存失败')
@@ -121,7 +162,8 @@ export function SettingsView(): ReactNode {
     try {
       const next = await api.saveSettings({ [key]: null })
       setPayload(next)
-      setDraft(draftOf(next))
+      setDraft((prev) => draftOf(next, prev))
+      store.patch(badgePatch(next))
       store.toast('ok', '已恢复为配置文件里的值')
     } catch (cause) {
       store.toast('error', cause instanceof Error ? cause.message : '恢复默认失败')
@@ -172,7 +214,10 @@ export function SettingsView(): ReactNode {
                         type='checkbox'
                         checked={value === true}
                         disabled={busy}
-                        onChange={(event) => setDraft({ ...draft, [spec.key]: event.target.checked })}
+                        aria-label={spec.label}
+                        onChange={(event) =>
+                          setDraft((prev) => ({ ...prev, [spec.key]: event.target.checked }))
+                        }
                       />
                       <span className='dsm-switch-track' aria-hidden='true'>
                         <span className='dsm-switch-thumb' />
@@ -183,14 +228,13 @@ export function SettingsView(): ReactNode {
                     <input
                       className='dsm-input dsm-input--num'
                       type='number'
-                      value={String(value)}
+                      value={typeof value === 'string' ? value : ''}
                       min={spec.min}
                       max={spec.max}
                       disabled={busy}
-                      onChange={(event) => {
-                        const parsed = Number(event.target.value)
-                        setDraft({ ...draft, [spec.key]: Number.isFinite(parsed) ? parsed : 0 })
-                      }}
+                      onChange={(event) =>
+                        setDraft((prev) => ({ ...prev, [spec.key]: event.target.value }))
+                      }
                       aria-label={spec.label}
                     />
                   )}

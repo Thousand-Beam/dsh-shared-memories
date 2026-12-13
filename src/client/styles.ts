@@ -43,6 +43,9 @@ export const CONSOLE_CSS = `
   --dsm-warn: var(--dsw-alias-state-warn-primary, #b25e09);
   --dsm-danger: var(--dsw-alias-state-error-primary, #c0362c);
   --dsm-idle: var(--dsw-alias-state-idle-primary, #98a2b3);
+  /* 主按钮文字色：浅色主题用白字，深色主题的品牌色变浅，得反过来用近黑字，
+     否则白字压浅紫只有 2.3:1（低于 AA）。 */
+  --dsm-accent-ink: #ffffff;
 
   --dsm-shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05);
   --dsm-shadow-2: 0 1px 2px rgba(16, 24, 40, 0.05), 0 14px 34px -26px rgba(16, 24, 40, 0.5);
@@ -61,7 +64,12 @@ export const CONSOLE_CSS = `
   --dsm-font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Menlo, Consolas, monospace;
 }
 
-/* 深色：宿主有令牌时令牌优先（var 的第一顺位），没有时才用兜底值。 */
+/* 深色：宿主有令牌时令牌优先（var 的第一顺位），没有时才用兜底值。
+   DSH 用 body[data-ds-dark-theme] 标记深色（dsh-client-ui-layout 的 DARK_ATTRIBUTE），
+   此前写的 [data-dsm-theme='dark'] 从来没人设置过——整块深色兜底值形同废码，
+   插件自有令牌（情绪色、阴影）在深色下仍是浅色值，绿色喜悦压在深灰底上读不清。 */
+:root[data-ds-dark-theme],
+body[data-ds-dark-theme],
 .dark,
 [data-dsm-theme='dark'] {
   --dsm-bg: var(--dsw-alias-bg-base, #0d0f14);
@@ -81,6 +89,7 @@ export const CONSOLE_CSS = `
   --dsm-warn: var(--dsw-alias-state-warn-primary, #f5b544);
   --dsm-danger: var(--dsw-alias-state-error-primary, #ff7a72);
   --dsm-idle: var(--dsw-alias-state-idle-primary, #7b8496);
+  --dsm-accent-ink: #0b0e14;
 
   --dsm-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --dsm-shadow-2: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -30px rgba(0, 0, 0, 0.9);
@@ -272,7 +281,7 @@ export const CONSOLE_CSS = `
 .dsm-btn--primary {
   background: var(--dsm-accent);
   border-color: transparent;
-  color: #fff;
+  color: var(--dsm-accent-ink, #fff);
 }
 .dsm-btn--primary:hover { filter: brightness(1.06); }
 .dsm-btn--ghost { background: transparent; border-color: transparent; color: var(--dsm-text-2); }
@@ -544,6 +553,8 @@ export const CONSOLE_CSS = `
   font: inherit;
 }
 .dsm-bar-row:hover .dsm-bar-fill { filter: brightness(1.15); }
+.dsm-bar-row--active .dsm-bar-label { color: var(--dsm-accent); font-weight: 600; }
+.dsm-bar-row--active .dsm-bar-track { box-shadow: inset 0 0 0 1px var(--dsm-accent); }
 .dsm-bar-label { font-size: 12px; color: var(--dsm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsm-bar-track { height: 7px; border-radius: 4px; background: var(--dsm-surface-2, rgba(127,127,127,.18)); overflow: hidden; }
 .dsm-bar-fill { display: block; height: 100%; border-radius: 4px; background: var(--dsm-accent); }
@@ -1275,7 +1286,7 @@ html[data-dsm-ephemeral='1'] body::before {
 .dsm-btn--primary {
   border-color: transparent;
   background: var(--dsm-accent);
-  color: #fff;
+  color: var(--dsm-accent-ink, #fff);
 }
 .dsm-btn--primary:hover { background: color-mix(in srgb, var(--dsm-accent) 88%, #000); border-color: transparent; }
 .dsm-btn--ghost { border-color: transparent; background: transparent; color: var(--dsm-text-2); }
