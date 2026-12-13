@@ -57,6 +57,7 @@ import { runDoctor } from './host/doctor.js'
 import type { SnapshotTrigger } from './host/snapshot/manifest.js'
 import { RestoreEngine } from './host/snapshot/restore.js'
 import { appendActivity, describeActivity, readActivity } from './host/snapshot/activity.js'
+import { clearGateMarker, writeGateMarker } from './host/snapshot/gate-marker.js'
 import { PoisonGuard } from './host/memory/poison.js'
 import { Importer } from './host/memory/importer.js'
 import { PitfallStore } from './host/memory/pitfall.js'
@@ -372,36 +373,48 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
   })
 
   let intervalTimer: ReturnType<typeof setInterval> | undefined
+  /** 无痕闸门告警的节流水位：定时快照每 5 分钟一次，不能每次都刷一条同样的日志。 */
+  let lastGateWarnAt = 0
 
   /** 关机/退出前的强制快照；多次触发由 `snapshotInFlight` 合并成一次。 */
-  const snapshotNow = (trigger: SnapshotTrigger): Promise<unknown> => {
-    if (!runtime.snapshots) return Promise.resolve(undefined)
+  const snapshotNow = async (trigger: SnapshotTrigger): Promise<unknown> => {
+    if (!runtime.snapshots) return undefined
     // 触发开关（终审 P2-11）：shutdown/manual 是可关闭的触发源，配置里关了就不落盘。
-    if (trigger === 'shutdown' && !config.snapshot.triggers.shutdown) return Promise.resolve(undefined)
-    if (trigger === 'manual' && !config.snapshot.triggers.manual) return Promise.resolve(undefined)
+    if (trigger === 'shutdown' && !config.snapshot.triggers.shutdown) return undefined
+    if (trigger === 'manual' && !config.snapshot.triggers.manual) return undefined
     if (barrier.phase !== 'ready') {
       warn(`恢复未就绪（${barrier.phase}），跳过 ${trigger} 快照`)
-      return Promise.resolve(undefined)
+      return undefined
     }
     // 无痕闸门（快照侧）：无痕会话名下出现任何记忆痕迹，说明上游闸门漏了。
-    // 此时宁可少一份快照，也不把"本该不存在的东西"推到远端——推上去就删不干净了。
+    // 真正的边界是"别推上去"——推上去就删不干净了。但**本地快照照做**：这些字节本来
+    // 就躺在本地磁盘上，多一份 commit 不扩大暴露面；而整条链路跳过会让备份永久停摆
+    //（真机事故：主会话被误标无痕后，快照停了 22 天，doctor 只报「时钟偏移 31757 分钟」）。
+    let gateBlocked = false
     try {
       const ghosts = runtime.policies?.ephemeralSessions(workspaceId) ?? []
       const leaked = ghosts.length > 0 && runtime.db ? ephemeralLeaks(runtime.db, workspaceId, ghosts) : []
       if (leaked.length > 0) {
+        gateBlocked = true
+        await writeGateMarker(root, { at: Date.now(), sessions: leaked, reason: 'ephemeral-leak' })
         // D-08：manual 时把泄漏清单带回 400（SnapshotError → statusOf 400），别让用户
         // 面对一句"保存失败"却不知道是哪几个会话在漏。其他触发源（关机/定时/空闲）
-        // 不是用户主动操作，抛错会打断链路，仍只 warn + 跳过。
+        // 不是用户主动操作，抛错会打断链路，改为"只做本地快照 + 节流告警"。
         const detail =
           `无痕会话出现记忆痕迹（${leaked.join(', ')}）；请先清理这些会话的记忆，或关闭其无痕状态后再保存`
         if (trigger === 'manual') throw new SnapshotError('ephemeral-leak', detail)
-        warn(`${detail}，已跳过 ${trigger} 快照`)
-        return Promise.resolve(undefined)
+        const now = Date.now()
+        if (now - lastGateWarnAt > 10 * 60_000) {
+          lastGateWarnAt = now
+          warn(`无痕闸门命中（${leaked.join(', ')}）：${trigger} 快照只落本地、不推送远端`)
+        }
+      } else {
+        await clearGateMarker(root)
       }
     } catch (cause) {
       if (cause instanceof SnapshotError) throw cause
       warn(`无痕巡检失败，跳过 ${trigger} 快照以求稳：${cause instanceof Error ? cause.message : String(cause)}`)
-      return Promise.resolve(undefined)
+      return undefined
     }
     if (runtime.snapshotInFlight) return runtime.snapshotInFlight
 
@@ -416,7 +429,11 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       // 防止 manifest 里的 sha256 与 git add -A 实际提交的磁盘内容脱节。
       const journal = runtime.journal
       if (journal) await journal.flush()
-      const snapshot = () => runtime.snapshots!.snapshot(trigger)
+      const snapshot = () =>
+        runtime.snapshots!.snapshot(
+          trigger,
+          gateBlocked ? { push: false, pushSkipReason: 'ephemeral-gate' } : {},
+        )
       return (journal ? journal.withGate(snapshot) : snapshot())
         .then(async (result) => {
           runtime.lastSnapshotAt = Date.now()

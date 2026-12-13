@@ -142,6 +142,14 @@ export interface SnapshotResult {
   readonly removed: readonly string[]
 }
 
+/** `snapshot()` 的可选行为开关。 */
+export interface SnapshotOptions {
+  /** 传 false 时只做本地 capture + commit，不推远端（无痕闸门用）。 */
+  readonly push?: boolean
+  /** `push: false` 时写进结果的说明，UI/日志里能看到"为什么没推"。 */
+  readonly pushSkipReason?: string
+}
+
 /** 这些目录/文件永远不进快照：库文件是派生数据，node_modules 是垃圾。 */
 const EXCLUDED_DIRS = new Set([
   '.git',
@@ -621,8 +629,14 @@ export class SnapshotEngine {
     }
   }
 
-  /** 完整流水线：capture → commit → rotate → push。 */
-  async snapshot(trigger: SnapshotTrigger): Promise<SnapshotResult> {
+  /**
+   * 完整流水线：capture → commit → rotate → push。
+   *
+   * `options.push = false`：只做本地快照、不推远端。用于无痕闸门——本地磁盘上本来
+   * 就已经有这些数据，多一份 commit 不扩大暴露面；而停掉 push 才是真正的边界。
+   * 旧实现是整条链路跳过，结果一台机器上一旦有个被误标无痕的会话，备份就永久停摆。
+   */
+  async snapshot(trigger: SnapshotTrigger, options: SnapshotOptions = {}): Promise<SnapshotResult> {
     const manifest = await this.capture(trigger)
     // V62-26：commit() 里已经把带 commit hash 的 manifest amend 进同一提交，
     // 它返回的 manifest 就是最终版本（提交里的那份），这里无需再写工作区。
@@ -633,6 +647,16 @@ export class SnapshotEngine {
     // push 失败不致命：本地快照（capture + commit）已经落地有效，推送只是同步到远端。
     // 若把 push 失败抛成整个快照失败，上层 idle 防抖会因 lastSnapshotAt 未刷新而疯狂重试，
     // 每次重试又 push 失败，git 操作拖死 agent（真机事故：思考 5 分钟无响应）。
+    if (options.push === false) {
+      return {
+        manifest: finalManifest,
+        commit,
+        tag,
+        pushed: false,
+        pushReason: options.pushSkipReason ?? 'push-disabled',
+        removed,
+      }
+    }
     const push = await this.#pushThroughGate()
     return {
       manifest: finalManifest,

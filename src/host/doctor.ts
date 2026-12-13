@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { ExecGitRunner, type GitRunner } from './snapshot/git.js'
 import { readManifest } from './snapshot/manifest.js'
+import { readGateMarker } from './snapshot/gate-marker.js'
 import { FACTORY_INSCRIPTION } from '../shared/inscription.js'
 
 /** 出厂铭文基准：与 src/shared/inscription.ts 逐字一致。改铭文而不改这里，自检会报警。 */
@@ -535,7 +536,32 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     }
   }
 
-  // 11. 数据根可写。P0-⑦：数据根还不存在（首跑未初始化）不能报「不可写」假红——
+  // 11. 无痕闸门：命中的时候快照只落本地、不推远端。用户看不见这条，
+  // 备份就已经停在本地很久了（真机事故：停了 22 天，只表现为「时钟偏移 31757 分钟」）。
+  if (repoExists) {
+    const marker = await readGateMarker(root)
+    if (marker === undefined) {
+      findings.push({
+        id: 'ephemeral-gate',
+        severity: 'ok',
+        title: '快照推送未被无痕闸门拦住',
+        detail: '没有会话挡住快照推送。',
+      })
+    } else {
+      findings.push({
+        id: 'ephemeral-gate',
+        severity: 'warn',
+        title: '快照被无痕闸门拦下，未推送远端',
+        detail:
+          `自 ${new Date(marker.at).toLocaleString('zh-CN')} 起，` +
+          `${marker.sessions.length} 个标了无痕的会话名下有记忆痕迹：${marker.sessions.join(', ')}。` +
+          '本地快照仍在写，但不会推送到远端。',
+        fix: '在面板里把这些会话切回普通会话，或清理它们的记忆后重新保存；闸门放行后下一次快照自动恢复推送。',
+      })
+    }
+  }
+
+  // 12. 数据根可写。P0-⑦：数据根还不存在（首跑未初始化）不能报「不可写」假红——
   // 首次启动会自动建目录；只有目录存在却没写权限才是真错误。
   const rootExists = await pathExists(root)
   if (!rootExists) {
