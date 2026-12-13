@@ -19,6 +19,7 @@ import type { SqlDriver } from '../../shared/types.js'
 import { isSafeScopeToken } from '../../shared/scope.js'
 import type { GlobalToken, Scope } from '../../shared/scope.js'
 import type { Config as SharedConfig } from '../../config.js'
+import { SettingsError, parsePatch, type SettingKey, type SettingValue } from '../settings-overrides.js'
 import type { RestoreBarrier } from '../snapshot/barrier.js'
 import type { SnapshotEngine } from '../snapshot/engine.js'
 import type { RestoreEngine } from '../snapshot/restore.js'
@@ -39,6 +40,7 @@ import type { ArchiveMode, SessionPolicyDto } from '../../shared/session-policy.
 import { toPolicyDto } from '../../shared/session-policy.js'
 import { ARCHIVE_MODES, isArchiveMode, normalizePolicyInput } from '../../shared/session-policy.js'
 import { profileAddress, type UserProfile } from '../../shared/user-profile.js'
+import { topicsOf } from '../../shared/topics.js'
 // 值导入：错误映射要靠 instanceof。域错误一旦漏成 500，前端就分不清
 // "你参数错了"和"插件炸了"——这两种情况在 UI 上必须长得不一样。
 import { RestoreBlockedError, RestoreStateError } from '../snapshot/barrier.js'
@@ -94,6 +96,21 @@ function auditId(now = Date.now()): string {
 }
 
 /** 路由需要的一切，全部用 accessor 传进来——避免和 index.ts 循环引用。 */
+/** 设置页一次读写的载荷（生效值 / 基线 / 覆盖名单 / 字段说明）。 */
+export interface SettingsPayload {
+  values: Record<SettingKey, SettingValue>
+  baseline: Record<SettingKey, SettingValue>
+  overridden: SettingKey[]
+  specs: ReadonlyArray<{
+    key: SettingKey
+    kind: 'int' | 'bool'
+    min?: number
+    max?: number
+    label: string
+    hint: string
+  }>
+}
+
 export interface MemoriesApiDeps {
   readonly config: SharedConfig
   readonly barrier: RestoreBarrier
@@ -122,6 +139,10 @@ export interface MemoriesApiDeps {
   doctor?(): Promise<DoctorReport>
   /** 改同步间隔（内存即时生效；持久化由宿主配置写回）。 */
   setIntervalSec(seconds: number): void
+  /** 读设置页的四个可改项：生效值 + 配置文件基线 + 哪些被覆盖过。 */
+  readSettings?(): SettingsPayload
+  /** 写设置（`null` = 恢复默认）。先落盘再改内存，失败整批拒绝。 */
+  updateSettings?(patch: Partial<Record<SettingKey, SettingValue | null>>): SettingsPayload
   importMemories(input: {
     agentId: string
     format: 'auto' | 'json' | 'markdown'
@@ -538,6 +559,34 @@ async function dispatch(
     if (method === 'POST' && path === '/test-connection') {
       return sendJson(res, 200, ok(await deps.testConnection()))
     }
+    if (method === 'GET' && path === '/settings') {
+      const read = deps.readSettings
+      if (!read) throw new ApiError('settings-unavailable', '设置服务尚未就绪', 503)
+      return sendJson(res, 200, ok(read()))
+    }
+    if (method === 'POST' && path === '/settings') {
+      const update = deps.updateSettings
+      if (!update) throw new ApiError('settings-unavailable', '设置服务尚未就绪', 503)
+      deps.barrier.assertWritable('settings-update')
+      const body = await readJson(req)
+      let patch: Partial<Record<SettingKey, SettingValue | null>>
+      try {
+        patch = parsePatch(body)
+      } catch (error) {
+        if (error instanceof SettingsError) throw new ApiError(error.code, error.message, 400)
+        throw error
+      }
+      try {
+        return sendJson(res, 200, ok(update(patch)))
+      } catch (error) {
+        // 落盘失败：内存没动，返回 500 让页面保留草稿，而不是假装成功。
+        throw new ApiError(
+          'settings-write-failed',
+          `写入设置失败：${error instanceof Error ? error.message : String(error)}`,
+          500,
+        )
+      }
+    }
     if (method === 'POST' && path === '/sync-interval') {
       const body = await readJson(req)
       const seconds = num(body.intervalSec) ?? 0
@@ -763,13 +812,14 @@ function queryMemories(
     status: string
     distill_status: string
     valid_from: number
+    last_recalled_at: number
     emo_label: string | null
     emo_subject: string | null
     emo_trigger: string | null
     emo_intensity: number | null
   }>(
     `SELECT e.entity_id, v.version_id, e.kind, e.subject_key, v.text,
-            e.workspace_id, e.agent_id, e.trust, e.salience, e.status,
+            e.workspace_id, e.agent_id, e.trust, e.salience, e.status, e.last_recalled_at,
             v.distill_status, v.valid_from,
             v.emo_label, v.emo_subject, v.emo_trigger, v.emo_intensity
        FROM memory_entity e JOIN memory_version v ON v.entity_id = e.entity_id
@@ -791,6 +841,8 @@ function queryMemories(
     status: row.status as MemoryCard['status'],
     distillStatus: row.distill_status as MemoryCard['distillStatus'],
     validFrom: row.valid_from,
+    lastRecalledAt: row.last_recalled_at,
+    topics: topicsOf(row.text, row.subject_key),
     emotion: row.emo_label
       ? {
           label: row.emo_label,

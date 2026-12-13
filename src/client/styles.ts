@@ -523,6 +523,54 @@ export const CONSOLE_CSS = `
 
 /* ── 顶部统计 ───────────────────────────────────────────────────────────── */
 .dsm-stats { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ── 总览页：分布先看，条目后翻 ─────────────────────────────────────────── */
+.dsm-overview { display: flex; flex-direction: column; gap: 14px; }
+.dsm-overview-stats { display: flex; flex-wrap: wrap; gap: 18px; }
+.dsm-overview-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 720px) { .dsm-overview-grid { grid-template-columns: 1fr; } }
+.dsm-overview-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.dsm-bar-row {
+  display: grid;
+  grid-template-columns: 82px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+.dsm-bar-row:hover .dsm-bar-fill { filter: brightness(1.15); }
+.dsm-bar-label { font-size: 12px; color: var(--dsm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsm-bar-track { height: 7px; border-radius: 4px; background: var(--dsm-surface-2, rgba(127,127,127,.18)); overflow: hidden; }
+.dsm-bar-fill { display: block; height: 100%; border-radius: 4px; background: var(--dsm-accent); }
+.dsm-bar-value { font-size: 11.5px; color: var(--dsm-text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.dsm-spark { display: flex; align-items: flex-end; gap: 8px; height: 58px; }
+.dsm-spark-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; flex: 1; }
+.dsm-spark-bar { width: 100%; max-width: 22px; border-radius: 3px 3px 0 0; background: var(--dsm-accent); opacity: .75; }
+.dsm-spark-label { font-size: 10px; color: var(--dsm-text-2); white-space: nowrap; }
+
+/* 分组标题与折叠预览 */
+.dsm-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.dsm-group-caret { color: var(--dsm-text-2); font-size: 12px; width: 10px; }
+.dsm-preview-list { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.dsm-preview-list li { font-size: 12px; color: var(--dsm-text-2); line-height: 1.5; }
+.dsm-preview-more { list-style: none; margin-left: -18px; opacity: .8; }
 .dsm-stat {
   display: flex;
   flex-direction: column;
@@ -1091,6 +1139,298 @@ html[data-dsm-ephemeral='1'] body::before {
 @keyframes dsm-pop { from { opacity: 0; transform: translateY(6px) scale(0.985); } to { opacity: 1; transform: none; } }
 @keyframes dsm-fade { from { opacity: 0; } to { opacity: 1; } }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   视觉刷新（对齐 Apple HIG 的桌面侧栏 + 分组列表）
+   ---------------------------------------------------------------------------
+   只覆盖"形状与节奏"，不改颜色语义：颜色仍全部来自宿主主题令牌，
+   所以浅色/深色跟着宿主走，这里只调字号、间距、圆角、层次与交互反馈。
+
+   依据（apple-design 技能 references/hig/）：
+   • sidebars.md › Source lists —— 侧栏是一列可选项，选中态用底色，不描边；
+   • lists-and-tables.md › Inset grouped —— 分组列表靠留白与细线分层，
+     行高与内边距保持一致，行内信息按"主标题 / 次要说明"两级排；
+   • typography.md › Hierarchy —— 用字号与字重建立层级，不靠颜色堆叠；
+   • layout.md › Margins and spacing —— 8pt 节奏，内容区留白大于组件间隙。
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --dsm-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
+    "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --dsm-hairline: color-mix(in srgb, var(--dsm-line) 78%, transparent);
+  --dsm-radius-xs: 8px;
+  --dsm-shadow-3: 0 8px 24px -12px rgba(16, 24, 40, 0.28);
+}
+
+.dsm-root {
+  font-family: var(--dsm-font);
+  font-size: 13px;
+  line-height: 1.5;
+  letter-spacing: -0.005em;
+  background: var(--dsm-bg);
+}
+.dsm-root :focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--dsm-accent) 62%, transparent);
+  outline-offset: 2px;
+}
+
+/* ── 侧栏：源列表 ─────────────────────────────────────────────────────── */
+.dsm-sidebar {
+  width: 228px;
+  flex: 0 0 228px;
+  padding: 16px 10px 12px;
+  gap: 2px;
+  border-right: 1px solid var(--dsm-hairline);
+}
+.dsm-brand { padding: 2px 8px 14px; }
+.dsm-brand-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+.dsm-brand-sub { font-size: 11px; margin-top: 2px; }
+.dsm-brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.dsm-nav {
+  gap: 10px;
+  padding: 6px 8px;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--dsm-radius-xs);
+  color: var(--dsm-text);
+  font-size: 12.5px;
+  font-weight: 450;
+}
+.dsm-nav:hover { background: var(--dsm-surface-2); }
+.dsm-nav[data-active='true'] {
+  background: color-mix(in srgb, var(--dsm-accent) 13%, transparent);
+  border: 0;
+  color: var(--dsm-text);
+  font-weight: 600;
+}
+.dsm-nav[data-active='true'] .dsm-nav-icon { color: var(--dsm-accent); opacity: 1; }
+.dsm-nav-icon { width: 16px; height: 16px; flex: 0 0 16px; opacity: 0.72; }
+/* 提示语改成 title 气泡后不再占行；这条规则兜住旧渲染留下的节点。 */
+.dsm-nav-hint { display: none; }
+.dsm-sidebar-foot {
+  padding: 10px 8px 2px;
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--dsm-text-2);
+  border-top: 1px solid var(--dsm-hairline);
+}
+
+/* ── 顶栏与内容区 ─────────────────────────────────────────────────────── */
+.dsm-header {
+  min-height: 52px;
+  padding: 9px 18px;
+  gap: 8px;
+  border-bottom: 1px solid var(--dsm-hairline);
+  background: color-mix(in srgb, var(--dsm-surface) 84%, transparent);
+}
+.dsm-content { padding: 20px 22px 36px; }
+.dsm-page { max-width: 940px; gap: 16px; }
+
+/* ── 分段控件：取代一排并列胶囊 ─────────────────────────────────────────── */
+.dsm-nav-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 10px 18px 0;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--dsm-surface-2);
+  align-self: flex-start;
+}
+.dsm-nav-inline .dsm-pill {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--dsm-radius-xs);
+  background: transparent;
+  color: var(--dsm-text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.dsm-nav-inline .dsm-pill:hover { color: var(--dsm-text); background: transparent; }
+.dsm-nav-inline .dsm-pill[data-active='true'] {
+  background: var(--dsm-surface);
+  color: var(--dsm-text);
+  font-weight: 600;
+  box-shadow: var(--dsm-shadow-1), 0 0 0 0.5px var(--dsm-hairline);
+}
+
+/* ── 按钮 ─────────────────────────────────────────────────────────────── */
+.dsm-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--dsm-line);
+  background: var(--dsm-surface);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  box-shadow: none;
+}
+.dsm-btn:hover { border-color: var(--dsm-line-strong); background: var(--dsm-surface); }
+.dsm-btn--sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.dsm-btn--primary {
+  border-color: transparent;
+  background: var(--dsm-accent);
+  color: #fff;
+}
+.dsm-btn--primary:hover { background: color-mix(in srgb, var(--dsm-accent) 88%, #000); border-color: transparent; }
+.dsm-btn--ghost { border-color: transparent; background: transparent; color: var(--dsm-text-2); }
+.dsm-btn--ghost:hover { background: var(--dsm-surface-2); color: var(--dsm-text); }
+.dsm-btn--danger { border-color: transparent; background: color-mix(in srgb, var(--dsm-danger) 14%, transparent); color: var(--dsm-danger); }
+.dsm-btn--danger:hover { background: color-mix(in srgb, var(--dsm-danger) 22%, transparent); }
+
+/* ── 输入与搜索 ───────────────────────────────────────────────────────── */
+.dsm-input {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--dsm-surface-2);
+  font-size: 12.5px;
+}
+.dsm-input:hover { background: color-mix(in srgb, var(--dsm-surface-2) 70%, var(--dsm-surface)); }
+.dsm-input:focus {
+  border-color: color-mix(in srgb, var(--dsm-accent) 40%, transparent);
+  background: var(--dsm-surface);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 22%, transparent);
+}
+.dsm-input--sm { height: 28px; font-size: 12px; }
+
+/* ── 胶囊筛选 ─────────────────────────────────────────────────────────── */
+.dsm-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--dsm-line);
+  background: var(--dsm-surface);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsm-text-2);
+}
+.dsm-pill[data-active='true'] {
+  border-color: color-mix(in srgb, var(--dsm-accent) 38%, transparent);
+  background: color-mix(in srgb, var(--dsm-accent) 13%, transparent);
+  color: var(--dsm-accent);
+  font-weight: 600;
+}
+.dsm-pill--quiet { border-style: dashed; background: transparent; }
+
+/* ── 卡片：分组容器 ───────────────────────────────────────────────────── */
+.dsm-card {
+  padding: 15px 16px;
+  border-radius: var(--dsm-radius);
+  border: 1px solid var(--dsm-hairline);
+  background: var(--dsm-surface);
+  box-shadow: var(--dsm-shadow-1);
+}
+.dsm-card:hover { border-color: var(--dsm-hairline); box-shadow: var(--dsm-shadow-1); }
+.dsm-card--flat { box-shadow: none; background: transparent; border-color: transparent; padding: 0; }
+.dsm-card-head { gap: 8px; margin-bottom: 10px; }
+.dsm-card-title { font-size: 13px; font-weight: 620; letter-spacing: -0.005em; }
+.dsm-card-body { font-size: 12.5px; line-height: 1.6; color: var(--dsm-text-2); }
+.dsm-card-foot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsm-hairline);
+}
+
+/* ── 标签与状态点 ─────────────────────────────────────────────────────── */
+.dsm-tag {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.005em;
+}
+.dsm-dot { width: 7px; height: 7px; }
+
+/* ── 时间轴：左侧一条细轨 + 节点圆点 ───────────────────────────────────── */
+.dsm-timeline { position: relative; padding-left: 4px; }
+.dsm-node { position: relative; padding-left: 18px; }
+.dsm-node::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--dsm-hairline);
+}
+.dsm-node::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 13px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsm-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 14%, transparent);
+}
+.dsm-node:first-child::before { top: 13px; }
+.dsm-node:last-child::before { bottom: auto; height: 13px; }
+.dsm-node-card {
+  padding: 12px 14px;
+  border-radius: var(--dsm-radius-sm);
+  border: 1px solid var(--dsm-hairline);
+  background: var(--dsm-surface);
+  box-shadow: var(--dsm-shadow-1);
+}
+.dsm-node-card:hover { box-shadow: var(--dsm-shadow-2); }
+.dsm-node-meta { font-size: 11px; color: var(--dsm-text-2); }
+.dsm-node-summary { font-size: 12.5px; margin-top: 4px; }
+
+/* ── 记忆行 ───────────────────────────────────────────────────────────── */
+.dsm-row--wrap {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--dsm-hairline);
+}
+.dsm-row--wrap:last-child { border-bottom: 0; }
+
+/* ── 弹出菜单 ─────────────────────────────────────────────────────────── */
+.dsm-menu {
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--dsm-hairline);
+  box-shadow: var(--dsm-shadow-pop);
+}
+.dsm-menu-item {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--dsm-radius-xs);
+  font-size: 12.5px;
+}
+
+/* ── 头像 ─────────────────────────────────────────────────────────────── */
+.dsm-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--dsm-accent) 16%, transparent);
+  color: var(--dsm-accent);
+}
+
+/* ── 排版层级 ─────────────────────────────────────────────────────────── */
+.dsm-h1 { font-size: 19px; font-weight: 650; letter-spacing: -0.02em; }
+.dsm-h2 { font-size: 14.5px; font-weight: 620; letter-spacing: -0.01em; }
+.dsm-h3 { font-size: 12.5px; font-weight: 600; }
+.dsm-caption { font-size: 11.5px; color: var(--dsm-text-2); }
+.dsm-pre { font-size: 11.5px; line-height: 1.55; }
+.dsm-quote {
+  border-left: 2px solid color-mix(in srgb, var(--dsm-accent) 45%, transparent);
+  padding-left: 10px;
+  color: var(--dsm-text-2);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dsm-root *,
   .dsm-root *::before,
@@ -1099,6 +1439,115 @@ html[data-dsm-ephemeral='1'] body::before {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ── 设置页 ─────────────────────────────────────────────────────────────────
+ * 一条"标签 + 说明 + 控件"的行，靠通栏 hairline 分隔，不画卡片套卡片。
+ * 说明压到 12px、默认值用等宽数字：这三层的字重差就是页面的层次，
+ * 不需要再加边框。 */
+.dsm-settings {
+  display: flex;
+  flex-direction: column;
+}
+.dsm-settings-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 13px 2px;
+  border-top: 1px solid var(--dsm-hairline, var(--dsm-line));
+}
+.dsm-settings-row:first-child {
+  border-top: none;
+}
+.dsm-settings-text {
+  min-width: 0;
+}
+.dsm-settings-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsm-text);
+}
+.dsm-settings-hint {
+  margin-top: 3px;
+  max-width: 46em;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dsm-text-2);
+}
+.dsm-settings-default {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--dsm-text-2);
+  font-variant-numeric: tabular-nums;
+}
+.dsm-settings-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+.dsm-input--num {
+  width: 108px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dsm-btn--sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* 开关：轨道 38×22、滑块 18，动效走 Apple 的减速曲线（cubic-bezier(.32,.72,0,1)），
+ * 不做回弹——回弹在小控件上像是"卡了一下"。 */
+.dsm-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.dsm-switch input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+.dsm-switch-track {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsm-line-strong) 70%, transparent);
+  transition: background 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.dsm-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.28);
+  transition: transform 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.dsm-switch input:checked + .dsm-switch-track {
+  background: var(--dsm-accent);
+}
+.dsm-switch input:checked + .dsm-switch-track .dsm-switch-thumb {
+  transform: translateX(16px);
+}
+.dsm-switch input:focus-visible + .dsm-switch-track {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 24%, transparent);
+}
+.dsm-switch-text {
+  min-width: 1.2em;
+  font-size: 12px;
+  color: var(--dsm-text-2);
 }
 `
 

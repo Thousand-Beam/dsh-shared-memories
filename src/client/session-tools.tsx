@@ -18,7 +18,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from './api.js'
-import { progressOf, useConsole, useStore, type ConsoleStore } from './state.js'
+import { progressOf, useConsole, useStore, type ConsoleStore, type DistillProgress } from './state.js'
 import { StatusDot, Tag } from './ui.js'
 
 /** 销毁确认短语：必须逐字输入才能解锁按钮（与菜单弹窗共用）。 */
@@ -28,7 +28,14 @@ export const PURGE_PHRASE = '彻底销毁'
 export const POLL_MS = 700
 
 /** 单次提炼的最长等待：会话很长时 Map 阶段可能跑几分钟。 */
-const DISTILL_TIMEOUT_MS = 15 * 60 * 1000
+/**
+ * 客户端等待上限。
+ *
+ * 深度重读是"整段对话分块提取"，一个 1,600 轮的会话要几十段、每段都过一次模型，
+ * 15 分钟会在正常耗时内就超时；这里放到 45 分钟，超时也只是**不再追踪**，
+ * 服务端的任务照常跑完并写入记忆。
+ */
+const DISTILL_TIMEOUT_MS = 45 * 60 * 1000
 
 /**
  * 会话 id 的取法。
@@ -79,28 +86,52 @@ export async function runDistillJob(
       return { status: 'skipped', written: current.written, detail: '已切走，进度不再追踪', error: '' }
     }
     if (Date.now() > deadline) {
-      store.setDistill(null)
+      // 不能清空：清空等于"这一行凭空消失"，用户分不清是完成还是失败。
+      // 置成显式终态，并写清"会话未归档"，避免以为记住了。
+      store.setDistill({
+        ...progressOf(current),
+        status: 'failed',
+        phase: 'timeout',
+        detail: `等待超时（已等 ${Math.round(DISTILL_TIMEOUT_MS / 60000)} 分钟）· 会话未归档`,
+      })
       return { status: 'timeout', written: current.written, detail: '等待超时', error: '提炼超时（可在宿主日志里查进度）' }
     }
     await sleep(POLL_MS)
     try {
       const next = await api.distillJob({ jobId: job.jobId })
-      if (next === null) break
+      if (next === null) {
+        // 服务端找不到这个 job：进程重启或台账被挤出 20 条窗口。
+        // 任务本身可能已经跑完并写入，但客户端无法确认，必须说清楚，而不是假装还在跑。
+        store.setDistill({
+          ...progressOf(current),
+          status: 'failed',
+          phase: 'lost',
+          detail: '任务台账已丢失（宿主可能重启过）· 无法确认是否写入',
+        })
+        return { status: 'failed', written: current.written, detail: '任务台账已丢失', error: '提炼任务已丢失' }
+      }
       current = next
       store.setDistill(progressOf(current))
     } catch (cause) {
-      store.setDistill(null)
+      const message = cause instanceof Error ? cause.message : '查询提炼进度失败'
+      store.setDistill({
+        ...progressOf(current),
+        status: 'failed',
+        phase: 'lost',
+        detail: `查询进度失败：${message}`,
+      })
       return {
         status: 'failed',
         written: current.written,
         detail: '',
-        error: cause instanceof Error ? cause.message : '查询提炼进度失败',
+        error: message,
       }
     }
   }
 
   const outcome: DistillOutcome = {
-    status: current.status === 'running' ? 'timeout' : current.status,
+    // 循环只有"不再 running"才退出，两个内部异常分支都在循环里直接返回了。
+    status: current.status,
     written: current.written,
     detail: current.detail,
     error: current.error ?? '',
@@ -108,14 +139,42 @@ export async function runDistillJob(
   return outcome
 }
 
-/** 进度文案（1 基 chunk 由服务端给，这里不再 +1）。 */
-export function progressText(status: string, phase: string, chunk: number, total: number, written: number): string {
-  if (status === 'done') return `已完成 · 新增 ${written} 条记忆`
-  if (status === 'skipped') return '按策略跳过（无痕或仅归档）'
-  if (status === 'failed') return '提炼失败'
-  if (phase === 'merging') return '正在归并跨块事实…'
-  if (total > 0 && chunk > 0) return `正在提取第 ${Math.min(chunk, total)}/${total} 段…`
-  return '正在读取会话…'
+const PHASE_LABEL: Record<string, string> = {
+  reading: '读取会话',
+  distilling: '分块提取',
+  merging: '归并事实',
+  writing: '写入记忆',
+  timeout: '等待超时',
+  lost: '任务丢失',
+}
+
+function elapsedText(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 秒'
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
+}
+
+/**
+ * 进度文案。
+ *
+ * 为什么以服务端 `detail` 为主：`chunk` 在整段读入、切块、归并这几个阶段都是 0，
+ * 只看计数会一直显示"正在读取会话…"——正是"看起来卡死"的来源。
+ * 服务端每一步都带了人话（已读取 N 条消息 / 切成 M 段 / 正在归并 K 条），
+ * 这里直接用它，配一个已用时间，让长任务能自证在动。
+ */
+export function progressText(progress: DistillProgress, now = Date.now()): string {
+  const used = elapsedText(now - progress.startedAt)
+  const { status, phase, chunk, total, written, detail } = progress
+  if (status === 'done') return `已完成 · 新增 ${written} 条记忆 · 用时 ${used}`
+  if (status === 'skipped') return `${detail === '' ? '按策略跳过（无痕或仅归档）' : detail} · 用时 ${used}`
+  if (status === 'failed') return `${detail === '' ? '提炼失败' : detail} · 用时 ${used}`
+  const stage = PHASE_LABEL[phase] ?? '处理中'
+  const counter = total > 0 && chunk > 0 ? `（${Math.min(chunk, total)}/${total} 段）` : ''
+  const body = detail === '' ? stage : detail
+  return `${stage}${counter}｜${body} · 已用 ${used}`
 }
 
 /* ── 内容区工具条 ─────────────────────────────────────────────────────── */
@@ -244,7 +303,7 @@ export function MemoryToolbar(): ReactNode {
             <i style={{ width: `${distill.status === 'running' ? Math.max(6, percent) : 100}%` }} />
           </div>
           <span className='dsm-caption' title={distill.detail}>
-            {progressText(distill.status, distill.phase, distill.chunk, distill.total, distill.written)}
+            {progressText(distill)}
           </span>
           {distill.status === 'running' ? (
             <StatusDot tone='warn' />

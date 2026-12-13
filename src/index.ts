@@ -43,6 +43,14 @@ import { registerMemoryTools, type ToolRegistryLike } from './host/memory/memory
 import { migrate, SCHEMA_VERSION } from './host/storage/schema.js'
 import { openSqliteDriver } from './host/storage/sqlite-driver.js'
 import { RestoreBarrier } from './host/snapshot/barrier.js'
+import {
+  SPECS as SETTING_SPECS,
+  SettingsError,
+  loadOverrides,
+  saveOverrides,
+  type SettingKey,
+  type SettingValue,
+} from './host/settings-overrides.js'
 import { ExecGitRunner } from './host/snapshot/git.js'
 import { SnapshotEngine, SnapshotError, type SnapshotAgentState } from './host/snapshot/engine.js'
 import { runDoctor } from './host/doctor.js'
@@ -284,6 +292,37 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     autoTimers: new Map(),
     intervalSec: config.sync.intervalSec,
   }
+
+  /**
+   * 设置页的「基线值」= 配置文件里写的值。必须在套用 overrides 之前抓，
+   * 否则页面上「默认」和「当前」永远是同一个数，用户看不出自己覆盖过什么。
+   */
+  const settingBaseline: Record<SettingKey, SettingValue> = {
+    'sync.intervalSec': config.sync.intervalSec,
+    'snapshot.keep': config.snapshot.keep,
+    'memory.consolidate.intervalMinutes': config.memory.consolidate.intervalMinutes,
+    'isolation.allowGlobalSearch': config.isolation.allowGlobalSearch,
+  }
+
+  /**
+   * 套用覆盖层。只动 config 上那四个字段的原地值——用到它们的三处
+   * （定时器、快照引擎、整理器、全局检索判定）都是"每次用的时候重新读"，
+   * 所以改完立刻生效，不需要重建任何组件。
+   */
+  const applyOverrideValues = (values: Partial<Record<SettingKey, SettingValue>>): void => {
+    // 缺的键回落基线：用户点「恢复默认」时必须真的回到配置文件里的值，
+    // 不能只是"不再覆盖"却保留着上一次写进内存的旧数。
+    runtime.intervalSec = (values['sync.intervalSec'] ?? settingBaseline['sync.intervalSec']) as number
+    config.snapshot.keep = (values['snapshot.keep'] ?? settingBaseline['snapshot.keep']) as number
+    config.memory.consolidate.intervalMinutes = (values['memory.consolidate.intervalMinutes'] ??
+      settingBaseline['memory.consolidate.intervalMinutes']) as number
+    config.isolation.allowGlobalSearch = (values['isolation.allowGlobalSearch'] ??
+      settingBaseline['isolation.allowGlobalSearch']) as boolean
+  }
+
+  /** 启动时套一次：读不出来的文件当没配过（见 settings-overrides.ts 的约定）。 */
+  const bootOverrides = loadOverrides(root)
+  applyOverrideValues(bootOverrides.values)
 
   const warn = (message: string): void => host.logger?.warn?.(`[shared-memories] ${message}`)
 
@@ -686,6 +725,49 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       if (config.sync.enabled && config.snapshot.triggers.interval) startIntervalTimer()
     }
 
+    /** 读生效值 + 基线 + 哪些被覆盖过。设置页拿它渲染表单与「已覆盖」标签。 */
+    const readSettings = (): {
+      values: Record<SettingKey, SettingValue>
+      baseline: Record<SettingKey, SettingValue>
+      overridden: SettingKey[]
+      specs: typeof SETTING_SPECS
+    } => {
+      const values: Record<SettingKey, SettingValue> = {
+        'sync.intervalSec': runtime.intervalSec,
+        'snapshot.keep': config.snapshot.keep,
+        'memory.consolidate.intervalMinutes': config.memory.consolidate.intervalMinutes,
+        'isolation.allowGlobalSearch': config.isolation.allowGlobalSearch,
+      }
+      return {
+        values,
+        baseline: settingBaseline,
+        overridden: SETTING_SPECS.filter((spec) => values[spec.key] !== settingBaseline[spec.key]).map(
+          (spec) => spec.key,
+        ),
+        specs: SETTING_SPECS,
+      }
+    }
+
+    /**
+     * 写设置：`null` 表示恢复默认。顺序是"先落盘、再改内存、最后重挂定时器"——
+     * 落盘抛错时内存一个字节都没动，不会出现界面显示改了、重启又变回去。
+     */
+    const updateSettings = (
+      patch: Partial<Record<SettingKey, SettingValue | null>>,
+    ): ReturnType<typeof readSettings> => {
+      const next: Partial<Record<SettingKey, SettingValue>> = { ...loadOverrides(root).values }
+      for (const [key, value] of Object.entries(patch)) {
+        const typed = key as SettingKey
+        if (value === null || value === undefined) delete next[typed]
+        else next[typed] = value as SettingValue
+      }
+      saveOverrides(root, next)
+      const beforeInterval = runtime.intervalSec
+      applyOverrideValues(next)
+      if (runtime.intervalSec !== beforeInterval) applyInterval(runtime.intervalSec)
+      return readSettings()
+    }
+
     const apiDeps: MemoriesApiDeps = {
       config,
       barrier,
@@ -766,6 +848,8 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         }
       },
       setIntervalSec: applyInterval,
+      readSettings,
+      updateSettings,
       doctor: async () =>
         runDoctor({
           root,

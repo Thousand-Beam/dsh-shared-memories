@@ -77,6 +77,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export type { ConsoleBootstrap } from '../shared/console-api.js'
 
+export interface SettingsSpecDto {
+  key: string
+  kind: 'int' | 'bool'
+  min?: number
+  max?: number
+  label: string
+  hint: string
+}
+
+export interface SettingsDto {
+  values: Record<string, number | boolean>
+  baseline: Record<string, number | boolean>
+  overridden: string[]
+  specs: SettingsSpecDto[]
+}
+
 export const api = {
   bootstrap: () => request<ConsoleBootstrap>('/state'),
 
@@ -183,6 +199,16 @@ export const api = {
     request<{ intervalSec: number }>('/sync-interval', {
       method: 'POST',
       body: JSON.stringify({ intervalSec: seconds }),
+    }),
+
+  /** 设置页：生效值 + 配置文件基线 + 覆盖名单。 */
+  settings: () => request<SettingsDto>('/settings'),
+
+  /** 写设置；`null` 表示恢复默认（把那一条从覆盖层里删掉）。 */
+  saveSettings: (patch: Record<string, number | boolean | null>) =>
+    request<SettingsDto>('/settings', {
+      method: 'POST',
+      body: JSON.stringify(patch),
     }),
 
   importMemories: (body: { agentId: string; format: 'auto' | 'json' | 'markdown'; content: string }) =>

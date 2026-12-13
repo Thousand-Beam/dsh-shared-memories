@@ -8,10 +8,11 @@
  * 它必须回服务端取（要走审计与 globalToken），所以它单独走一次 `api.memories`。
  */
 
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { MemoryCard } from '../shared/console-api.js'
+import { TOPIC_RULES, topicLabel } from '../shared/topics.js'
 import { api } from './api.js'
-import { filterMemories, useConsole, useStore } from './state.js'
+import { filterMemories, useConsole, useStore, type ConsoleState } from './state.js'
 import { EMOTION_ORDER, KIND_ORDER, distillLabel, emotionLabel, kindLabel, statusLabel } from './i18n.js'
 import { agentLabel, formatDateTime, shortCode, shortId, trustLevel } from './format.js'
 import { CardSkeleton, EmotionChip, EmptyState, Modal, Pill, SearchIcon, Stat, StatusDot, Tag, TrustBar } from './ui.js'
@@ -50,14 +51,33 @@ export function MemoryView(): ReactNode {
   const state = useConsole((snapshot) => snapshot)
   const [editing, setEditing] = useState<MemoryCard | null>(null)
   const [editingText, setEditingText] = useState<MemoryCard | null>(null)
+  const [grouped, setGrouped] = useState(true)
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
 
   const visible = filterMemories(state)
   const total = state.memories.length
   const filtering =
     state.filters.kinds.length > 0 ||
     state.filters.emotions.length > 0 ||
+    state.filters.topics.length > 0 ||
+    state.filters.statuses.length > 0 ||
     state.filters.query.trim() !== '' ||
     state.filters.trustMin > 0
+
+  const clearFilters = (): void =>
+    store.setFilters({ kinds: [], emotions: [], topics: [], statuses: [], query: '', trustMin: 0 })
+
+  /** 主题胶囊：只列当前已载入记忆里真的出现过的，按出现次数排。 */
+  const topicOptions = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const card of state.memories) {
+      for (const topic of card.topics) counts.set(topic, (counts.get(topic) ?? 0) + 1)
+    }
+    const order = new Map(TOPIC_RULES.map((rule, index) => [rule.id, index]))
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || (order.get(a[0]) ?? 99) - (order.get(b[0]) ?? 99))
+      .map(([id]) => id)
+  }, [state.memories])
 
   /** 来源一律显示人名；查不到（跨 Agent 检索时对方未注册）就退回 4 位代号。 */
   const agentName = (agentId: string): string => {
@@ -112,6 +132,9 @@ export function MemoryView(): ReactNode {
           <span className='dsm-caption'>这个 Agent 记住的事：可搜索、筛选，按信任度排序</span>
         </div>
       </div>
+
+      {/* 概览先行：先看"有多少、都在讲什么"，再决定要不要翻条目 */}
+      <MemoryOverview state={state} onPickKind={(kind) => store.toggleFilterValue('kinds', kind)} onPickTopic={(id) => store.toggleFilterValue('topics', id)} />
 
       {/* 工具条：检索范围 / 筛选门槛 / 结果计数 */}
       <div className='dsm-card dsm-card--flat'>
@@ -190,6 +213,35 @@ export function MemoryView(): ReactNode {
             ))}
           </div>
         </div>
+        {topicOptions.length === 0 ? null : (
+          <div className='dsm-filter-block'>
+            <span className='dsm-filter-label'>主题（按正文自动归类）</span>
+            <div className='dsm-pill-row'>
+              {topicOptions.map((topic) => (
+                <Pill
+                  key={topic}
+                  label={topicLabel(topic)}
+                  active={state.filters.topics.includes(topic)}
+                  onClick={() => store.toggleFilterValue('topics', topic)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+        <div className='dsm-filter-block'>
+          <span className='dsm-filter-label'>状态</span>
+          <div className='dsm-pill-row'>
+            {(['active', 'merged', 'forgotten', 'quarantined'] as const).map((status) => (
+              <Pill
+                key={status}
+                label={statusLabel(status)}
+                dot={STATUS_DOT[status] === 'ok' ? 'var(--dsm-ok)' : STATUS_DOT[status] === 'danger' ? 'var(--dsm-danger)' : 'var(--dsm-neutral)'}
+                active={state.filters.statuses.includes(status)}
+                onClick={() => store.toggleFilterValue('statuses', status)}
+              />
+            ))}
+          </div>
+        </div>
         {filtering ? (
           <div className='dsm-row dsm-row--wrap' style={{ gap: 8 }}>
             <span className='dsm-caption'>正在按 {visible.length} / {total} 条展示</span>
@@ -197,9 +249,7 @@ export function MemoryView(): ReactNode {
             <button
               type='button'
               className='dsm-btn dsm-btn--sm dsm-btn--ghost'
-              onClick={() =>
-                store.setFilters({ kinds: [], emotions: [], query: '', trustMin: 0 })
-              }
+              onClick={clearFilters}
             >
               清除筛选
             </button>
@@ -226,24 +276,81 @@ export function MemoryView(): ReactNode {
             icon='🔍'
             title='没有符合当前筛选的记忆'
             hint='把类型或情感胶囊放开一点，或者把最低信任度调低。'
-            action={{ label: '清除筛选', onClick: () => store.setFilters({ kinds: [], emotions: [], query: '', trustMin: 0 }) }}
+            action={{ label: '清除筛选', onClick: clearFilters }}
           />
         )
       ) : (
-        <div className='dsm-stack'>
-          {visible.map((memory) => (
-            <MemoryCardView
-              key={memory.versionId}
-              memory={memory}
-              agentName={agentName(memory.agentId)}
-              onEditEmotion={() => setEditing(memory)}
-              onEditText={() => setEditingText(memory)}
-              onDelete={() => {
-                void forget(memory)
-              }}
-            />
-          ))}
-        </div>
+        <>
+          <div className='dsm-row dsm-row--wrap' style={{ gap: 8 }}>
+            <span className='dsm-caption'>共 {visible.length} 条 · 按类型折叠，点标题展开</span>
+            <span className='dsm-spacer' />
+            <Pill label='分组' active={grouped} onClick={() => setGrouped(true)} />
+            <Pill label='平铺' active={!grouped} onClick={() => setGrouped(false)} />
+          </div>
+
+          {grouped ? (
+            <div className='dsm-stack'>
+              {groupByKind(visible).map((group) => {
+                const open = openGroups[group.kind] === true
+                return (
+                  <section key={group.kind} className='dsm-card dsm-card--flat'>
+                    <button
+                      type='button'
+                      className='dsm-group-head'
+                      onClick={() => setOpenGroups((prev) => ({ ...prev, [group.kind]: !open }))}
+                    >
+                      <span className='dsm-group-caret'>{open ? '▾' : '▸'}</span>
+                      <span className='dsm-h3'>{kindLabel(group.kind)}</span>
+                      <Tag tone='outline'>{group.items.length} 条</Tag>
+                      <span className='dsm-spacer' />
+                      <span className='dsm-caption'>{group.hint}</span>
+                    </button>
+                    {open ? (
+                      <div className='dsm-stack' style={{ marginTop: 10 }}>
+                        {group.items.map((memory) => (
+                          <MemoryCardView
+                            key={memory.versionId}
+                            memory={memory}
+                            agentName={agentName(memory.agentId)}
+                            onEditEmotion={() => setEditing(memory)}
+                            onEditText={() => setEditingText(memory)}
+                            onDelete={() => {
+                              void forget(memory)
+                            }}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <ul className='dsm-preview-list'>
+                        {group.items.slice(0, 3).map((memory) => (
+                          <li key={memory.versionId}>{previewText(memory.text)}</li>
+                        ))}
+                        {group.items.length > 3 ? (
+                          <li className='dsm-preview-more'>还有 {group.items.length - 3} 条，点标题展开</li>
+                        ) : null}
+                      </ul>
+                    )}
+                  </section>
+                )
+              })}
+            </div>
+          ) : (
+            <div className='dsm-stack'>
+              {visible.map((memory) => (
+                <MemoryCardView
+                  key={memory.versionId}
+                  memory={memory}
+                  agentName={agentName(memory.agentId)}
+                  onEditEmotion={() => setEditing(memory)}
+                  onEditText={() => setEditingText(memory)}
+                  onDelete={() => {
+                    void forget(memory)
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {editing === null ? null : (
@@ -273,6 +380,137 @@ export function MemoryView(): ReactNode {
   )
 }
 
+/* ── 概览：先看分布，再决定翻哪一叠 ──────────────────────────────────── */
+
+const DAY = 24 * 60 * 60 * 1000
+
+const KIND_HINT: Record<string, string> = {
+  fact: '客观事实与状态',
+  pitfall: '踩过的坑与教训',
+  decision: '已经定下来的做法',
+  preference: '口味与习惯',
+  episode: '一段经过',
+}
+
+function previewText(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length <= 78 ? flat : `${flat.slice(0, 78)}…`
+}
+
+function groupByKind(memories: MemoryCard[]): Array<{ kind: string; items: MemoryCard[]; hint: string }> {
+  const buckets = new Map<string, MemoryCard[]>()
+  for (const card of memories) {
+    const list = buckets.get(card.kind)
+    if (list) list.push(card)
+    else buckets.set(card.kind, [card])
+  }
+  const known = KIND_ORDER.filter((kind) => buckets.has(kind))
+  const unknown = [...buckets.keys()].filter((kind) => !(KIND_ORDER as readonly string[]).includes(kind)).sort()
+  return [...known, ...unknown].map((kind) => ({
+    kind,
+    items: buckets.get(kind) ?? [],
+    hint: KIND_HINT[kind] ?? '',
+  }))
+}
+
+/**
+ * 概览卡片：四条数字 + 类型分布 + 主题分布 + 近七天写入。
+ * 全部由已载入的记忆现算，不发额外请求；数字点击即筛选。
+ */
+function MemoryOverview(props: {
+  state: ConsoleState
+  onPickKind: (kind: string) => void
+  onPickTopic: (topic: string) => void
+}): ReactNode {
+  const { state } = props
+  const now = Date.now()
+  const active = state.memories.filter((card) => card.status === 'active')
+  const fresh = active.filter((card) => now - card.validFrom <= 7 * DAY).length
+  const sleeping = active.filter((card) => card.lastRecalledAt === 0).length
+  const forgotten = state.memories.filter((card) => card.status === 'forgotten').length
+
+  const kindCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const card of state.memories) counts.set(card.kind, (counts.get(card.kind) ?? 0) + 1)
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
+  }, [state.memories])
+
+  const topicCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const card of state.memories) {
+      for (const topic of card.topics) counts.set(topic, (counts.get(topic) ?? 0) + 1)
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
+  }, [state.memories])
+
+  const days = useMemo(() => {
+    const buckets = Array.from({ length: 7 }, (_, index) => {
+      const start = new Date(now - (6 - index) * DAY)
+      start.setHours(0, 0, 0, 0)
+      return { label: `${start.getMonth() + 1}/${start.getDate()}`, count: 0, from: start.getTime() }
+    })
+    for (const card of state.memories) {
+      for (let index = buckets.length - 1; index >= 0; index -= 1) {
+        const bucket = buckets[index]
+        if (bucket && card.validFrom >= bucket.from) {
+          bucket.count += 1
+          break
+        }
+      }
+    }
+    return buckets
+  }, [state.memories, now])
+
+  const maxKind = Math.max(1, ...kindCounts.map(([, n]) => n))
+  const maxDay = Math.max(1, ...days.map((day) => day.count))
+
+  return (
+    <div className='dsm-card dsm-card--flat dsm-overview'>
+      <div className='dsm-overview-stats'>
+        <Stat value={<span className='dsm-num'>{active.length}</span>} label='活跃' />
+        <Stat value={<span className='dsm-num'>{fresh}</span>} label='近 7 天新增' />
+        <Stat value={<span className='dsm-num'>{sleeping}</span>} label='还没被用到' />
+        <Stat value={<span className='dsm-num'>{forgotten}</span>} label='已遗忘' />
+      </div>
+
+      <div className='dsm-overview-grid'>
+        <div className='dsm-overview-col'>
+          <span className='dsm-filter-label'>类型分布（点一下筛选）</span>
+          {kindCounts.length === 0 ? <span className='dsm-caption'>还没有记忆</span> : null}
+          {kindCounts.map(([kind, count]) => (
+            <button key={kind} type='button' className='dsm-bar-row' onClick={() => props.onPickKind(kind)}>
+              <span className='dsm-bar-label'>{kindLabel(kind)}</span>
+              <span className='dsm-bar-track'>
+                <span className='dsm-bar-fill' style={{ width: `${Math.round((count / maxKind) * 100)}%` }} />
+              </span>
+              <span className='dsm-bar-value'>{count}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className='dsm-overview-col'>
+          <span className='dsm-filter-label'>主题分布（按正文自动归类，点一下筛选）</span>
+          <div className='dsm-pill-row'>
+            {topicCounts.length === 0 ? <span className='dsm-caption'>暂无主题</span> : null}
+            {topicCounts.map(([topic, count]) => (
+              <Pill key={topic} label={`${topicLabel(topic)} · ${count}`} onClick={() => props.onPickTopic(topic)} />
+            ))}
+          </div>
+          <span className='dsm-filter-label' style={{ marginTop: 10 }}>近 7 天写入</span>
+          <div className='dsm-spark'>
+            {days.map((day) => (
+              <span key={day.label} className='dsm-spark-col' title={`${day.label} · ${day.count} 条`}>
+                <span className='dsm-spark-bar' style={{ height: `${Math.max(2, Math.round((day.count / maxDay) * 42))}px` }} />
+                <span className='dsm-spark-label'>{day.label}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /* ── 单条记忆卡片 ─────────────────────────────────────────────────────── */
 
 function MemoryCardView(props: {
@@ -293,6 +531,11 @@ function MemoryCardView(props: {
         <StatusDot tone={STATUS_DOT[memory.status]} />
         <Tag tone={STATUS_TONE[memory.status]}>{statusLabel(memory.status)}</Tag>
         <Tag tone='outline'>{kindLabel(memory.kind)}</Tag>
+        {memory.topics.map((topic) => (
+          <Tag key={topic} tone='idle' title='按正文自动归类'>
+            {topicLabel(topic)}
+          </Tag>
+        ))}
         {memory.distillStatus === 'raw' ? null : (
           <Tag
             tone={memory.distillStatus === 'failed' ? 'warn' : 'idle'}

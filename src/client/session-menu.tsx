@@ -527,7 +527,7 @@ function DistillOverlay(props: { store?: ConsoleStore }): ReactNode {
         <i style={{ width: `${progress.status === 'running' ? Math.max(6, percent) : 100}%` }} />
       </div>
       <div className='dsm-caption'>
-        {progressText(progress.status, progress.phase, progress.chunk, progress.total, progress.written)}
+        {progressText(progress)}
       </div>
       {progress.status === 'running' ? null : (
         <button type='button' className='dsm-btn dsm-btn--sm dsm-btn--ghost' onClick={() => store.setDistill(null)}>

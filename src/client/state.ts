@@ -16,7 +16,7 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 
-export type ViewKey = 'overview' | 'memory' | 'snapshots' | 'rules' | 'quarantine'
+export type ViewKey = 'overview' | 'memory' | 'snapshots' | 'rules' | 'quarantine' | 'settings'
 
 /**
  * 数据形状一律从 `src/shared/console-api.ts` 来：host 的 HTTP 层与这里的 store
@@ -59,6 +59,8 @@ export interface DistillProgress {
   readonly chunk: number
   readonly total: number
   readonly written: number
+  /** 任务起始时间（毫秒）：进度行要显示"已用多久"，否则长任务看起来像卡死。 */
+  readonly startedAt: number
 }
 
 export function progressOf(job: DistillJobDto): DistillProgress {
@@ -70,6 +72,7 @@ export function progressOf(job: DistillJobDto): DistillProgress {
     chunk: job.chunk,
     total: job.total,
     written: job.written,
+    startedAt: job.startedAt,
   }
 }
 
@@ -77,6 +80,10 @@ export interface MemoryFilters {
   query: string
   kinds: string[]
   emotions: string[]
+  /** 主题 id（`shared/topics.ts`），与 kind 正交：讲的是什么 vs 是什么语气。 */
+  topics: string[]
+  /** `active` / `merged` / `forgotten` …；空数组 = 全看。 */
+  statuses: string[]
   trustMin: number
   /** 跨智能体 / 跨工作区检索（需要全局令牌）。 */
   global: boolean
@@ -129,7 +136,7 @@ export const INITIAL_STATE: ConsoleState = {
   allowGlobalSearch: false,
   workspaceId: '',
   deviceId: '',
-  filters: { query: '', kinds: [], emotions: [], trustMin: 0, global: false },
+  filters: { query: '', kinds: [], emotions: [], topics: [], statuses: [], trustMin: 0, global: false },
   policy: null,
   distill: null,
   toast: null,
@@ -196,7 +203,7 @@ export class ConsoleStore {
     this.patch({ distill })
   }
 
-  toggleFilterValue(key: 'kinds' | 'emotions', value: string): void {
+  toggleFilterValue(key: 'kinds' | 'emotions' | 'topics' | 'statuses', value: string): void {
     const current = this.#state.filters[key]
     const next = current.includes(value) ? current.filter((item) => item !== value) : [...current, value]
     this.setFilters({ [key]: next })
@@ -231,13 +238,15 @@ export function useStore(): ConsoleStore {
 
 /** 记忆卡片按当前过滤器筛一遍（客户端筛选，避免每次点 chip 都打后端）。 */
 export function filterMemories(state: ConsoleState): MemoryCard[] {
-  const { query, kinds, emotions, trustMin } = state.filters
+  const { query, kinds, emotions, topics, statuses, trustMin } = state.filters
   const needle = query.trim().toLowerCase()
   return state.memories.filter((card) => {
     if (kinds.length > 0 && !kinds.includes(card.kind)) return false
     if (emotions.length > 0 && (!card.emotion || !emotions.includes(card.emotion.label))) return false
+    if (topics.length > 0 && !card.topics.some((topic) => topics.includes(topic))) return false
+    if (statuses.length > 0 && !statuses.includes(card.status)) return false
     if (card.trust < trustMin) return false
-    if (needle && !`${card.text} ${card.subjectKey}`.toLowerCase().includes(needle)) return false
+    if (needle && !`${card.text} ${card.subjectKey} ${card.topics.join(' ')}`.toLowerCase().includes(needle)) return false
     return true
   })
 }

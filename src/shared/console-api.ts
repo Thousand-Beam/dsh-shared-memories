@@ -94,6 +94,10 @@ export interface MemoryCard {
   status: 'active' | 'merged' | 'quarantined' | 'forgotten'
   distillStatus: 'raw' | 'distilled' | 'failed' | 'merged'
   validFrom: number
+  /** 最近一次被召回的时间；0 = 从没被用到（总览页拿它算"沉睡记忆"）。 */
+  lastRecalledAt: number
+  /** 由正文推导的主题（`shared/topics.ts`），与 kind 是两根独立的轴。 */
+  topics: string[]
   emotion: { label: string; subject: string; trigger: string; intensity: number } | null
 }
 
