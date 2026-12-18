@@ -1,4 +1,4 @@
-# ---------------------------------------------------------------------------
+﻿# ---------------------------------------------------------------------------
 # awesome-dsh-plugin 鏀跺綍鏉＄洰 路 dsh-shared-memories
 # ---------------------------------------------------------------------------
 # 鎻愪氦鏂瑰紡锛堜簩閫変竴锛屾寜浠撳簱褰撴椂鐨勮鑼冿級锛?
@@ -21,7 +21,7 @@ plugins:
     repo: https://github.com/Thousand-Beam/dsh-shared-memories
     homepage: https://github.com/Thousand-Beam/dsh-shared-memories#readme
     license: MIT
-    version: "0.6.13"
+    version: "0.6.14"
     status: beta
 
     summary: >-

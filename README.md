@@ -165,7 +165,7 @@ Windows 下确保 ssh-agent 开着：`Get-Service ssh-agent` 应是 `Running`，
         snapshot:
           keep: 5
         restore:
-          offlinePolicy: degraded-readonly   # 离线时：只读 / 纯本地 / 阻塞
+  offlinePolicy: local-only         # 离线时：纯本地（默认） / 只读 / 阻塞
 ```
 
 **第 4 步 · 重启 DSH，点控制台顶栏的「测试连接」**
@@ -188,7 +188,7 @@ B 机装好插件、填同样的 `remote` + 配好 SSH，启动时就会自动 `
 | 测试连接报 `Permission denied (publickey)` | SSH key 没加到 GitHub 或 ssh-agent 没加载它 |
 | 测试连接报 `repository not found` | 仓库名写错，或私有仓库没权限 |
 | 两台机器同时写，会不会覆盖 | 不会——journal 按设备分片，合并成"文件并集"而非二进制冲突 |
-| 离线时能用吗 | 能，按 `offlinePolicy` 走：默认只读降级，恢复网络后继续 |
+| 离线时能用吗 | 能，按 `offlinePolicy` 走：默认继续用本地数据读写，恢复网络后由同步补推 |
 
 ### 三种保存触发
 
@@ -225,7 +225,7 @@ B 机装好插件、填同样的 `remote` + 配好 SSH，启动时就会自动 `
 | `snapshot.maxBytes` | `268435456`（256MB） | 单次快照体积上限，超了拒绝提交而不是截断 |
 | `restore.blockUntilReady` | `true` | 恢复完成前拒绝新对话（强一致性） |
 | `restore.timeoutMs` | `30000` | 恢复超时（毫秒） |
-| `restore.offlinePolicy` | `degraded-readonly` | `degraded-readonly` / `local-only` / `block` |
+| `restore.offlinePolicy` | `local-only` | `local-only` / `degraded-readonly` / `block` |
 | `restore.verifyHashes` | `true` | 恢复前校验 manifest 中每个文件的 sha256 |
 | `isolation.strict` | `true` | 关掉它需要改代码，不是改配置 |
 | `isolation.allowGlobalSearch` | `false` | 是否允许 UI 开启全局检索 |

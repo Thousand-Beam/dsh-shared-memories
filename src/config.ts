@@ -293,8 +293,8 @@ export const Config: Schema<Config> = Schema.object({
       Schema.const('local-only').description('按纯本地继续'),
       Schema.const('block').description('硬阻断，直到恢复成功'),
     ])
-      .default('degraded-readonly')
-      .description('拉取失败时的行为。'),
+      .default('local-only')
+      .description('拉取失败时的行为。默认 local-only：断网时继续用本地数据读写，网络恢复后由同步补推。'),
     verifyHashes: Schema.boolean().default(true).description('恢复前校验 manifest 中每个文件的 sha256。'),
   }).description('冷启动恢复'),
 

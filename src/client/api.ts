@@ -114,6 +114,8 @@ export interface SettingsDto {
 
 export const api = {
   bootstrap: () => request<ConsoleBootstrap>('/state'),
+  retryRestore: () =>
+    request<{ status: string; code: string; detail: string }>('/restore/retry', { method: 'POST' }),
 
   memories: (params: {
     agentId: string

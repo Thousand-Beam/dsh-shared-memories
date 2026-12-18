@@ -447,7 +447,14 @@ function Panel(): ReactNode {
           detail={state.phaseDetail}
           onRetry={() => {
             store.patch({ status: 'loading', phase: 'cold', phaseDetail: '' })
-            void load()
+            void (async () => {
+              try {
+                await api.retryRestore()
+              } catch {
+                // 失败原因由随后 load() 读到的 phase/phaseDetail 呈现，这里不重复弹错。
+              }
+              await load()
+            })()
           }}
         />
 

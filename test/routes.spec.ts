@@ -153,7 +153,13 @@ async function serve(t: TestContext, deps: MemoriesApiDeps): Promise<string> {
 
 async function makeHarness(
   t: TestContext,
-  options: { ready?: boolean; connection?: ConnectionLike; saveNowPushed?: boolean; saveNowBaseSnapshotId?: string } = {},
+  options: {
+    ready?: boolean
+    connection?: ConnectionLike
+    saveNowPushed?: boolean
+    saveNowBaseSnapshotId?: string
+    restoreEngine?: unknown
+  } = {},
 ): Promise<Harness | undefined> {
   const db = await openTestDb(t)
   if (!db) return undefined
@@ -229,7 +235,7 @@ async function makeHarness(
     deviceId: 'dev-routes',
     db: () => db,
     snapshots: () => engine,
-    restore: () => undefined,
+    restore: () => options.restoreEngine as never,
     connection: options.connection,
     saveNow: async () => {
       const result = await engine.snapshot('manual')
@@ -917,4 +923,29 @@ test('T7-2：GET /persona 空名如实返回空串，不回退成 agentId', asyn
   const got = await call<PersonaDoc>(h.base, '/persona?agentId=empty-name')
   assert.equal(got.status, 200)
   assert.equal(got.body.data?.name, '', '空名必须如实返回空串，不能回退成 agentId')
+})
+
+test('POST /restore/retry：重跑恢复引擎并回报结果；没有引擎时 503', async (t) => {
+  let calls = 0
+  const h = await makeHarness(t, {
+    restoreEngine: {
+      retry: async () => {
+        calls++
+        return { status: 'ready', phase: 'ready' }
+      },
+    },
+  })
+  if (!h) return
+  const retried = await call<{ status: string; code: string; detail: string }>(h.base, '/restore/retry', {
+    method: 'POST',
+  })
+  assert.equal(retried.status, 200)
+  assert.equal(retried.body.data?.status, 'ready')
+  assert.equal(calls, 1)
+
+  const none = await makeHarness(t)
+  if (!none) return
+  const missing = await call(none.base, '/restore/retry', { method: 'POST' })
+  assert.equal(missing.status, 503)
+  assert.equal(missing.body.error?.code, 'restore-unavailable')
 })
