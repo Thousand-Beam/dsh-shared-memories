@@ -29,7 +29,7 @@ const BASE = '/dsh/shared-memories'
 export interface ApiError {
   code: string
   message: string
-  /** 非 2xx 响应体里 `data` 字段（例如 /save 409 时带 snapshotId/pushed/pushReason）。 */
+  /** 非 2xx 响应体里 `data` 字段。 */
   data?: unknown
 }
 
@@ -201,26 +201,11 @@ export const api = {
     request<{
       snapshotId: string
       commit?: string
-      pushed: boolean
-      pushReason?: string
-      /** 分叉时后端附带的「最近一次共同祖先的快照 id」。 */
-      pushBaseSnapshotId?: string
     }>('/save', {
       method: 'POST',
     }),
 
-  testConnection: () =>
-    request<{ ok: boolean; remote?: string; latencyMs: number; detail: string }>('/test-connection', {
-      method: 'POST',
-    }),
-
   doctor: () => request<DoctorReportDto>('/doctor'),
-
-  setInterval: (seconds: number) =>
-    request<{ intervalSec: number }>('/sync-interval', {
-      method: 'POST',
-      body: JSON.stringify({ intervalSec: seconds }),
-    }),
 
   /** 设置页：生效值 + 配置文件基线 + 覆盖名单。 */
   settings: () => request<SettingsDto>('/settings'),

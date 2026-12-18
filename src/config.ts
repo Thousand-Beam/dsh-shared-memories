@@ -2,9 +2,8 @@
  * dsh-shared-memories — 插件配置（Schemastery）
  * ---------------------------------------------------------------------------
  * 约定：
- *  - 所有字段**必须有默认值**：插件在零配置下也要能跑（纯本地模式）。
- *  - 凭据只存"引用名"，绝不存明文（PRD 12）。真实 token 由 DSH 的 credentials
- *    服务注入，仓库里只留 `credentialRef` 这种指针。
+ *  - 所有字段**必须有默认值**：插件在零配置下也要能跑。
+ *  - 本插件是纯本地工具：不连接任何远端仓库，不存凭据。
  *  - 数值项都带 min/max：配置面板是给人用的，越界值应该在保存时就报错，
  *    而不是在夜里 03:00 的整理任务里炸掉。
  *
@@ -16,62 +15,35 @@
  */
 import Schema from '@deepseek-ai/schemastery'
 
-export type RepoAuthMode = 'ssh-agent' | 'credential-helper' | 'token-ref'
-export type PullStrategy = 'ff-only' | 'rebase'
-export type OfflinePolicy = 'degraded-readonly' | 'local-only' | 'block'
-export type ConflictStrategy = 'keep-both' | 'prefer-newest' | 'manual'
 export type TrustSource = 'user' | 'agent' | 'import' | 'external'
 
 /** 配置对象的 TypeScript 形状；与下方 Schema 必须逐项对应。 */
 export interface Config {
-  /** Git 仓库与认证 */
+  /** 本地 Git 仓库 */
   repo: {
     /** 仓库根目录；支持 `~`。默认放在 DSH 的配置目录下，避免污染用户项目。 */
     path: string
-    branch: string
-    /** 远端地址；留空即「纯本地模式」（PRD 1）。 */
-    remote: string
-    authMode: RepoAuthMode
-    /**
-     * 凭据引用名（如 `shared-memories/git-token`），不是 token 本身。
-     * 实际取值走 DSH credentials 服务；仓库与日志里永远看不到明文。
-     */
-    credentialRef: string
     autoInit: boolean
     /** commit 署名，避免依赖全局 git config（CI/新机器上常常是空的）。 */
     authorName: string
     authorEmail: string
-    /**
-     * 设备标识（journal 按设备分片，靠它区分"哪台机器写的"）。
-     * 留空 = 用主机名消毒后生成；多端共存时必须唯一。
-     */
-    deviceId: string
+    /** 单次 Git 命令超时（毫秒）。 */
+    timeoutMs: number
     /**
      * 工作区根目录；留空 = 进程 cwd。
-     * `workspace_id` 由它的 realpath 派生，所以**同一项目在不同机器上必须是同一路径**，
-     * 否则会被当成两个工作区（这正是隔离机制想要的，但会让漫游丢上下文）。
+     * `workspace_id` 由它的 realpath 派生。
      */
     workspaceRoot: string
-  }
-
-  /** 同步策略（PRD 1） */
-  sync: {
-    enabled: boolean
-    /** 定时快照间隔，秒。默认 5 分钟。 */
-    intervalSec: number
-    /** 空闲防抖：turn 结束后静置多久才落一次增量，秒。 */
-    idleDebounceSec: number
-    /** 每次 commit 后是否立刻 push；纯本地模式自动忽略。 */
-    pushOnCommit: boolean
-    retries: number
-    timeoutMs: number
-    pullStrategy: PullStrategy
   }
 
   /** 快照池（PRD 2） */
   snapshot: {
     /** 滑动窗口保留数量，默认 5。 */
     keep: number
+    /** 定时快照间隔，秒。默认 5 分钟。 */
+    intervalSec: number
+    /** 空闲防抖：turn 结束后静置多久才落一次增量，秒。 */
+    idleDebounceSec: number
     /** Pin 的版本免于 FIFO 清理。 */
     pinProtected: boolean
     triggers: {
@@ -91,8 +63,6 @@ export interface Config {
     /** true = 恢复完成前拒绝新对话。 */
     blockUntilReady: boolean
     timeoutMs: number
-    /** 拉取失败时的降级行为：只读 / 纯本地继续 / 硬阻断。 */
-    offlinePolicy: OfflinePolicy
     /** 恢复前逐文件校验 sha256。 */
     verifyHashes: boolean
   }
@@ -209,12 +179,6 @@ export interface Config {
     autoQuarantine: boolean
   }
 
-  /** 多端冲突（PRD 11） */
-  conflict: {
-    strategy: ConflictStrategy
-    /** 单实体允许并存的最大冲突分支数。 */
-    maxBranches: number
-  }
 }
 
 /** FSRS-5 默认权重（19 项）。写明默认值而不是引用外部常量，保证配置可复现。 */
@@ -227,49 +191,22 @@ export const Config: Schema<Config> = Schema.object({
   repo: Schema.object({
     path: Schema.string()
       .default('~/.dsh/shared-memories')
-      .description('Git 仓库根目录；纯本地模式也使用该目录。'),
-    branch: Schema.string().default('main').description('同步分支。'),
-    remote: Schema.string()
-      .default('')
-      .description('远端地址（如 git@github.com:you/brain.git）。留空 = 纯本地模式。'),
-    authMode: Schema.union([
-      Schema.const('ssh-agent').description('复用 ssh-agent'),
-      Schema.const('credential-helper').description('复用系统 git 凭据'),
-      Schema.const('token-ref').description('从 DSH credentials 取引用令牌'),
-    ])
-      .default('ssh-agent')
-      .description('Git 认证方式（暂未生效）。'),
-    credentialRef: Schema.string()
-      .default('shared-memories/git-token')
-      .role('secret-ref')
-      .description('凭据引用名（不是令牌本身），由 DSH credentials 服务解析（暂未生效）。'),
-    autoInit: Schema.boolean().default(true).description('目录为空时自动 git init（暂未生效）。'),
+      .description('本地 Git 仓库根目录。'),
+    autoInit: Schema.boolean().default(true).description('目录为空时自动 git init。'),
     authorName: Schema.string().default('dsh-shared-memories').description('commit 署名。'),
     authorEmail: Schema.string()
       .default('shared-memories@localhost')
       .description('commit 邮箱；不需要真实可投递。'),
-    deviceId: Schema.string()
-      .default('')
-      .description('设备标识；留空用主机名。journal 分片与多端冲突检测依赖它，必须唯一。'),
+    timeoutMs: Schema.natural().min(5_000).max(300_000).default(30_000).description('单次 Git 命令超时（毫秒）。'),
     workspaceRoot: Schema.string()
       .default('')
       .description('工作区根目录；留空用进程 cwd。workspace_id 由它的 realpath 派生。'),
-  }).description('仓库与认证'),
-
-  sync: Schema.object({
-    enabled: Schema.boolean().default(true).description('总开关；关闭后仅手动保存生效。'),
-    intervalSec: Schema.natural().min(30).max(86_400).default(300).description('定时快照间隔（秒）。'),
-    idleDebounceSec: Schema.natural().min(5).max(3_600).default(30).description('空闲防抖（秒）。'),
-    pushOnCommit: Schema.boolean().default(true).description('commit 后立即 push。'),
-    retries: Schema.natural().min(0).max(10).default(3).description('网络操作重试次数。'),
-    timeoutMs: Schema.natural().min(5_000).max(300_000).default(30_000).description('单次 Git 操作超时。'),
-    pullStrategy: Schema.union([Schema.const('ff-only'), Schema.const('rebase')])
-      .default('ff-only')
-      .description('冷启动拉取策略；rebase 仅在多端频繁并发时开启。'),
-  }).description('同步策略'),
+  }).description('本地仓库'),
 
   snapshot: Schema.object({
     keep: Schema.natural().min(1).max(50).default(5).description('滑动窗口保留的快照数量。'),
+    intervalSec: Schema.natural().min(30).max(86_400).default(300).description('定时快照间隔（秒）。'),
+    idleDebounceSec: Schema.natural().min(5).max(3_600).default(30).description('空闲防抖（秒）。'),
     pinProtected: Schema.boolean().default(true).description('Pin 的版本免于自动清理。'),
     triggers: Schema.object({
       interval: Schema.boolean().default(true).description('定时触发。'),
@@ -288,13 +225,6 @@ export const Config: Schema<Config> = Schema.object({
   restore: Schema.object({
     blockUntilReady: Schema.boolean().default(true).description('恢复完成前拒绝新对话（强一致性）。'),
     timeoutMs: Schema.natural().min(5_000).max(600_000).default(30_000).description('恢复超时。'),
-    offlinePolicy: Schema.union([
-      Schema.const('degraded-readonly').description('只读降级，写入禁用并提示'),
-      Schema.const('local-only').description('按纯本地继续'),
-      Schema.const('block').description('硬阻断，直到恢复成功'),
-    ])
-      .default('local-only')
-      .description('拉取失败时的行为。默认 local-only：断网时继续用本地数据读写，网络恢复后由同步补推。'),
     verifyHashes: Schema.boolean().default(true).description('恢复前校验 manifest 中每个文件的 sha256。'),
   }).description('冷启动恢复'),
 
@@ -368,7 +298,7 @@ export const Config: Schema<Config> = Schema.object({
 
   persona: Schema.object({
     enabled: Schema.boolean().default(true).description('是否启用涌现式人格（暂未生效）。'),    startAge: Schema.natural().min(1).max(100).default(10).description(
-      '内部字段 age 的初值：只存库、随快照漫游，不参与提示渲染（人格由 traits 驱动）。暂未生效。',
+  '内部字段 age 的初值：只存库、随快照保存，不参与提示渲染（人格由 traits 驱动）。暂未生效。',
     ),
     traitShiftMax: Schema.number().min(0).max(0.2).default(0.05).description('单次特质最大位移（暂未生效）。'),
     baselineNotice: Schema.string()
@@ -389,19 +319,4 @@ export const Config: Schema<Config> = Schema.object({
     autoQuarantine: Schema.boolean().default(true).description('超阈值自动进隔离区（暂未生效）。'),
   }).description('污染防御'),
 
-  conflict: Schema.object({
-    strategy: Schema.union([
-      Schema.const('keep-both').description('保留双方版本，UI 提示合并'),
-      Schema.const('prefer-newest').description('取 valid_from 较晚者'),
-      Schema.const('manual').description('全部挂起等用户决定'),
-    ])
-      .default('keep-both')
-      .description('多端冲突解决策略（暂未生效）。'),
-    maxBranches: Schema.natural().min(2).max(32).default(8).description('单实体允许的冲突分支上限（暂未生效）。'),
-  }).description('冲突解决'),
 })
-
-/** 便捷常量：纯本地模式的判断，多处复用避免字符串散落。 */
-export function isLocalOnly(config: Config): boolean {
-  return config.repo.remote.trim() === ''
-}

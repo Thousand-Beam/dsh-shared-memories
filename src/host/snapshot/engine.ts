@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * "停机即快照，开机即还原" 的写半边。三步流水线：
  *
- *   capture() → commit() → rotate() →（可选）push()
+ *   capture() → commit() → rotate()
  *
  * 关键约束：
  *   - **capture 只读仓库、不改状态**：它把当前所有状态文件（journal / persona /
@@ -12,7 +12,6 @@
  *     因为"回退到某个版本"在体验上必须是**一次点击**，不能让用户面对 commit hash。
  *   - **rotate 是滑窗**：保留最近 N 个，Pin 的永不清；删 tag 的同时删目录，
  *     否则仓库会随着时间无限膨胀（tag 删了文件还在，那是假清理）。
- *   - 纯本地模式（remote 为空）下 push 直接短路，不算失败。
  */
 
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -24,7 +23,6 @@ import { normalizeBindings } from '../../shared/skills.js'
 import type { UserProfile } from '../../shared/user-profile.js'
 import type { PersonaIdentity } from '../../shared/persona-identity.js'
 import type { Journal } from '../../shared/journal.js'
-import { appendActivity } from './activity.js'
 import {
   assertGitOk,
   backoffDelay,
@@ -99,10 +97,6 @@ export interface SnapshotEngineOptions {
   readonly pinProtected?: boolean
   /** 单次快照体积上限，默认 256MB。 */
   readonly maxBytes?: number
-  readonly remote?: string
-  readonly branch?: string
-  readonly pushOnCommit?: boolean
-  readonly retries?: number
   readonly authorName?: string
   readonly authorEmail?: string
   readonly clock?: () => number
@@ -132,22 +126,7 @@ export interface SnapshotResult {
   readonly manifest: SnapshotManifest
   readonly commit: string
   readonly tag: string
-  readonly pushed: boolean
-  readonly pushReason?: string
-  /**
-   * 分叉（push-diverged）时，本机与远端最近一次共同祖先对应的快照 id。
-   * 用户据此知道「从哪个快照开始两条历史分开了」，手工 rebase 时有明确对照点。
-   */
-  readonly pushBaseSnapshotId?: string
   readonly removed: readonly string[]
-}
-
-/** `snapshot()` 的可选行为开关。 */
-export interface SnapshotOptions {
-  /** 传 false 时只做本地 capture + commit，不推远端（无痕闸门用）。 */
-  readonly push?: boolean
-  /** `push: false` 时写进结果的说明，UI/日志里能看到"为什么没推"。 */
-  readonly pushSkipReason?: string
 }
 
 /** 这些目录/文件永远不进快照：库文件是派生数据，node_modules 是垃圾。 */
@@ -158,10 +137,6 @@ const EXCLUDED_DIRS = new Set([
   'lib',
   'dist',
   '.test-build',
-  // 活动日志：它在 capture 之后还会被 push/restore 追加，进清单必然导致
-  // 「清单里的 sha256 与提交后的文件不一致」，另一端恢复时报 snapshot-corrupt。
-  // 它仍然会被 `git add -A` 提交、跟着仓库同步，只是不参与完整性校验。
-  'log',
 ])
 const EXCLUDED_FILES = /^(memory\.db|memory\.db-wal|memory\.db-shm|.*\.log)$/
 
@@ -173,10 +148,6 @@ export class SnapshotEngine {
   #keep: number
   readonly #pinProtected: boolean
   readonly #maxBytes: number
-  readonly #remote: string
-  readonly #branch: string
-  readonly #pushOnCommit: boolean
-  readonly #retries: number
   readonly #authorName: string
   readonly #authorEmail: string
   readonly #clock: () => number
@@ -193,10 +164,6 @@ export class SnapshotEngine {
     this.#keep = Math.max(1, options.keep ?? 5)
     this.#pinProtected = options.pinProtected ?? true
     this.#maxBytes = options.maxBytes ?? 268_435_456
-    this.#remote = options.remote ?? ''
-    this.#branch = options.branch ?? 'main'
-    this.#pushOnCommit = options.pushOnCommit ?? true
-    this.#retries = Math.max(0, options.retries ?? 3)
     this.#authorName = options.authorName ?? 'dsh-shared-memories'
     this.#authorEmail = options.authorEmail ?? 'shared-memories@localhost'
     this.#clock = options.clock ?? Date.now
@@ -258,17 +225,6 @@ export class SnapshotEngine {
     manifest: SnapshotManifest,
   ): Promise<{ commit: string; tag: string; manifest: SnapshotManifest }> {
     await this.#ensureRepo()
-    // 活动日志要在 add 之前写：这样它和快照进同一个提交，别的设备一次 pull 就能看见
-    // 「谁在什么时候拍了这一份」。写失败不影响快照，所以只吞掉不告警。
-    await appendActivity(this.#root, {
-      ts: this.#clock(),
-      device: this.#deviceId,
-      kind: 'snapshot',
-      snapshotId: manifest.snapshotId,
-      files: manifest.totals.files,
-      bytes: manifest.totals.bytes,
-      detail: manifest.trigger,
-    })
     await this.#stageLocal()
 
     // 清单收敛：capture 扫的是工作区，`git add -A` 只收「未被忽略且仍存在」的文件。
@@ -336,192 +292,9 @@ export class SnapshotEngine {
     return { commit: sha, tag, manifest: finalManifest }
   }
 
-  /**
-   * 推送，带指数退避重试。
-   * 纯本地模式（remote 为空）不是失败，是设计允许的形态。
-   */
-  async push(): Promise<{ pushed: boolean; reason?: string; baseSnapshotId?: string }> {
-    if (!this.#remote.trim()) return { pushed: false, reason: 'no-remote' }
-    await this.#ensureRemote()
-    let lastError: unknown
-    for (let attempt = 0; attempt <= this.#retries; attempt++) {
-      // 分支与 tag 分开推：
-      //   - 分支是数据本身，必须成功，失败按分叉/网络分别处理。
-      //   - tag 只是书签，且 git 不允许改写远端同名 tag。两台设备在同一秒各拍一次时
-      //     会产生同名 `snap/<id>`，把 tag 和分支塞进同一条 push 会让整条命令返回
-      //     非零（`! [rejected] ... (already exists)`），真机上表现为"push 失败 →
-      //     退避重试 → 秒级延迟"，CI 上更会叠加 unref 的 sleep 被判定测试挂起。
-      //     分支已经推上去就说明数据到了，tag 冲突告警即可，不算整体失败。
-      const branchPush = await this.#git.run(['push', 'origin', this.#branch])
-      if (branchPush.code !== 0) {
-        lastError = branchPush.stderr.trim() || `exit ${branchPush.code}`
-        // 远端有本地没有的提交（另一台设备先推过）：push 会被 rejected，重试多少次都一样。
-        // 只有一次机会 pull --rebase，把本地提交垫到远端之上再推；rebase 本身冲突则放弃，
-        // 交给冷启动的 restore 流程走 pull-conflict 分支让用户人工处理。
-        if (isPushDiverged(String(lastError)) && attempt === 0) {
-          // --autostash：push 之前 rotate() 已经删掉了旧快照目录（工作区因此变脏），
-          // 不加 autostash 时 rebase 会直接拒绝「You have unstaged changes」，
-          // 分叉就再也自愈不了，只能整次 push 失败降级。
-          const pulled = await this.#git.run(['pull', '--rebase', '--autostash', 'origin', this.#branch])
-          if (pulled.code === 0) continue
-          // rebase 撞 AA/UU（两台设备都改过同一批共享 state/*.json）会失败，此时
-          // 必须 abort：否则仓库被留在 rebase-merge 中间态 + 脏索引，之后每次 push 都
-          // 报「already a rebase-merge directory」，机器永久卡死（评价 1/2 实测 P0）。
-          const aborted = await this.#git.run(['rebase', '--abort'])
-          if (aborted.code !== 0) {
-            this.#onWarn(`rebase --abort 失败：${aborted.stderr.trim() || `exit ${aborted.code}`}`)
-          }
-          // 只有 rebase 因内容冲突失败才是「分叉停摆」的一等状态，
-          // 不是可重试的网络抖动：直接抛，交给上层把 pushed=false / reason=diverged
-          // 冒到 API 与前端，让用户知道同步已停摆。rebase 因其它原因失败（网络、
-          // 远端临时锁）则当作普通可重试失败继续走退避（终审 P2-15：stderr 含
-          // 冲突标志才停摆）。
-          // 冲突标志跨 git 版本：老版本输出「CONFLICT (content)/add-add」，
-          // 新版本（2.5x）输出「hint: Resolve all conflicts manually」与
-          // 「git rebase --continue」，经典错误是「error: could not apply」。
-          // 顺手把「最近一次共同祖先的快照 id」带出去：用户据此知道从哪个快照开始分叉，
-          // 手工 rebase 时也有明确的对照点（终审 P4 建议）。
-          if (/(?:^|\s)conflicts?\b|resolve\s+all\s+conflicts|rebase\s+--continue|could\s+not\s+apply/i.test(pulled.stderr)) {
-            const baseSnapshotId = await this.#findCommonAncestorSnapshot()
-            await appendActivity(this.#root, {
-              ts: this.#clock(),
-              device: this.#deviceId,
-              kind: 'conflict',
-              ...(baseSnapshotId === undefined ? {} : { snapshotId: baseSnapshotId }),
-              detail: 'push-diverged：自动合并失败，需人工处理',
-            })
-            throw new SnapshotError(
-              'push-diverged',
-              `本机与远端历史分叉且自动合并失败：${pulled.stderr.trim() || `exit ${pulled.code}`}`,
-              { stderr: pulled.stderr, baseSnapshotId },
-            )
-          }
-          lastError = `pull --rebase 失败：${pulled.stderr.trim() || `exit ${pulled.code}`}`
-          if (attempt < this.#retries) {
-            const delay = backoffDelay(attempt)
-            this.#onWarn(`pull --rebase 失败（第 ${attempt + 1} 次）：${String(lastError)}；${delay}ms 后重试`)
-            await this.#sleep(delay)
-          }
-          continue
-        }
-        if (attempt < this.#retries) {
-          const delay = backoffDelay(attempt)
-          this.#onWarn(`push 失败（第 ${attempt + 1} 次）：${String(lastError)}；${delay}ms 后重试`)
-          await this.#sleep(delay)
-        }
-        continue
-      }
-
-      const tagPush = await this.#git.run(['push', '--tags', 'origin'])
-      if (tagPush.code !== 0) {
-        // 分支已在远端，漫游数据完整；tag 被拒只会少一个书签，不影响 restore。
-        this.#onWarn(`分支已推送，但 tag 推送被拒（不影响漫游）：${tagPush.stderr.trim() || `exit ${tagPush.code}`}`)
-      }
-      await appendActivity(this.#root, {
-        ts: this.#clock(),
-        device: this.#deviceId,
-        kind: 'push',
-        detail: `origin/${this.#branch}`,
-      })
-      return { pushed: true }
-    }
-    await appendActivity(this.#root, {
-      ts: this.#clock(),
-      device: this.#deviceId,
-      kind: 'push',
-      detail: `failed：${String(lastError).slice(0, 160)}`,
-    })
-    throw new SnapshotError('git-push-failed', `push 最终失败：${String(lastError)}`, lastError)
-  }
-
-  /**
-   * 找本机与远端最近一次共同祖先对应的快照 id。
-   *
-   * 只用于分叉时的用户提示：`merge-base` 给出共同祖先 commit，
-   * `describe --match 'snap/*'` 在该 commit 上找最近的快照书签。
-   * 找不到（远端为空、祖先不是快照提交）就返回 undefined，不阻断分叉流程。
-   */
-  async #findCommonAncestorSnapshot(): Promise<string | undefined> {
-    const mb = await this.#git.run(['merge-base', `origin/${this.#branch}`, this.#branch])
-    const base = mb.stdout.trim()
-    if (mb.code !== 0 || !base) return undefined
-    const described = await this.#git.run(['describe', '--tags', '--abbrev=0', '--match', 'snap/*', base])
-    const tag = described.stdout.trim()
-    if (described.code !== 0 || !tag) return undefined
-    return tag.replace(/^snap\//, '')
-  }
-
-  /**
-   * 保证 `origin` 就位。
-   *
-   * 不是可选的礼貌步骤：`git push origin` 在没配 remote 的仓库里会直接报
-   * "fatal: 'origin' does not appear to be a git repository"。而"新机器、空仓库"
-   * 恰恰是本插件的主场景——用户只在配置里填了 `repo.remote`，没有任何人会替他
-   * 执行 `git remote add`。少了这一步，第一次开机快照就推不上去。
-   */
-  async #ensureRemote(): Promise<void> {
-    const remote = this.#remote.trim()
-    const current = await this.#git.run(['remote', 'get-url', 'origin'])
-    if (current.code !== 0) {
-      const added = await this.#git.run(['remote', 'add', 'origin', remote])
-      assertGitOk(added, ['remote', 'add', 'origin', remote], 'git-remote-add-failed')
-      return
-    }
-    // 地址改过（换仓库、换账号）时对齐，避免一直推到旧地方。
-    if (current.stdout.trim() === remote) return
-    const updated = await this.#git.run(['remote', 'set-url', 'origin', remote])
-    assertGitOk(updated, ['remote', 'set-url', 'origin', remote], 'git-remote-add-failed')
-  }
-
-  /**
-   * 暂存本机变更，同时保护外设备账本不被删除。
-   *
-   * 终审 P1-④ 的核心：`git add -A` 会把「本机磁盘上不存在」的已跟踪文件暂存为删除。
-   * 在跨设备漫游仓库里，外设备的快照簿记（snapshots/<他机id>/）与日志
-   * （journal/devices/<他机>/）在本机磁盘上经常不存在（浅克隆、他机刚 push 还没拉、
-   * 或本机从未有过那个文件）——于是每台设备拍一次快照就顺手删掉对方的账本，两台
-   * 设备互相剪除，必然分叉（评审实测：dev-A 提交 882699a 删了 dev-B 清单 42 行）。
-   *
-   * 这里 add -A 之后把外设备路径从暂存区恢复成 HEAD 状态：本机提交永远不包含
-   * 「删除他机文件」的变更。他机的删除只能由他机自己的快照提交（rotate 本机过滤）
-   * 或 purge 墓碑显式表达。
-   */
   async #stageLocal(): Promise<void> {
     const add = await this.#git.run(['add', '-A'])
     assertGitOk(add, ['add', '-A'], 'git-add-failed')
-    // 被 add -A 暂存为删除的外设备路径：`git ls-files` 看不到「已从索引移除」的
-    // 条目（删除类暂存正是从索引里拿掉），必须用 diff --cached 抓「相对 HEAD
-    // 被删」的文件，再恢复成 HEAD 状态——本机提交永远不包含删除他机账本的变更。
-    const deleted = await this.#git.run(['diff', '--cached', '--name-only', '--diff-filter=D', '-z'])
-    if (deleted.code !== 0) return
-    const foreign = deleted.stdout
-      .split('\u0000')
-      .filter((path) => path.length > 0 && this.#isForeignPath(path))
-    if (foreign.length === 0) return
-    // 分批：Windows 命令行长度有限，单批 50 个路径。
-    for (let i = 0; i < foreign.length; i += 50) {
-      const batch = foreign.slice(i, i + 50)
-      const restored = await this.#git.run(['restore', '--staged', '--', ...batch])
-      if (restored.code !== 0) {
-        this.#onWarn(`恢复外设备索引条目失败：${restored.stderr.trim()}`)
-      }
-    }
-  }
-
-  /** 路径是否属于其它设备的账本（本机快照不应对其做删除类暂存）。 */
-  #isForeignPath(path: string): boolean {
-    if (path.startsWith('snapshots/')) {
-      const rest = path.slice('snapshots/'.length)
-      const id = rest.split('/')[0] ?? ''
-      return id.length > 0 && !id.endsWith(`-${this.#deviceId}`)
-    }
-    if (path.startsWith('journal/devices/')) {
-      const rest = path.slice('journal/devices/'.length)
-      const device = rest.split('/')[0] ?? ''
-      // purge 目录是全局墓碑账本，不属于任何设备，本机必须照常暂存删除。
-      return device.length > 0 && device !== this.#deviceId && device !== 'purge'
-    }
-    return false
   }
 
   /**
@@ -537,7 +310,7 @@ export class SnapshotEngine {
     this.#keep = Math.max(1, Math.floor(keep))
   }
 
-  async rotate(options: { pruneRemoteTags?: boolean } = {}): Promise<{ removed: string[]; kept: string[] }> {
+  async rotate(): Promise<{ removed: string[]; kept: string[] }> {
     // 只 prune 本机的快照：快照 id 以 `-<deviceId>` 结尾（v0.4.1 起），他机目录与
     // tag 属于他机的账本。若连他机的一起删，每次 snapshot 都会生成「删掉别的设备
     // 快照」的提交，两台设备互相剪除 → 必然分叉（终审 P1-④）。他机目录保留在本机
@@ -591,95 +364,16 @@ export class SnapshotEngine {
       if (commit.code !== 0) this.#onWarn(`清理提交失败：${commit.stderr.trim()}`)
     }
 
-    // 远端 tag 同步删除（隐私 P0）：rotate 只删本地 tag 的话，远端旧 tag 会让已销毁的
-    // 明文永远可达——`git gc --aggressive --prune=now` 也清不掉（tag 使提交保持可达）。
-    // 把删除推到远端，让「逻辑删除」在远端同样生效；真正的历史物理擦除仍靠 opt-in
-    // filter-repo（README「销毁」两档：逻辑删除默认 / 物理擦除可选）。
-    // `pruneRemoteTags === false`：本次快照明令不推远端（无痕闸门），那就连"删远端
-    // tag"这种远端写也不做——停推送期间还去写远端，既违背语义，也会在闸门静默期
-    // 制造「删除远端 tag 失败」的噪音。远端 tag 留到闸门放行后的那次 rotate 补删。
-    if (options.pruneRemoteTags !== false && removed.length > 0 && this.#remote.trim()) {
-      const remoteTags = removed.map((id) => `snap/${id}`)
-      const del = await this.#git.run(['push', 'origin', '--delete', ...remoteTags])
-      if (
-        del.code !== 0 &&
-        !/remote ref does not exist|unable to delete|does not exist|couldn't find remote ref|no such ref|not found/i.test(
-          del.stderr,
-        )
-      ) {
-        this.#onWarn(`删除远端 tag 失败（隐私书签仍留在远端）：${del.stderr.trim() || `exit ${del.code}`}`)
-      }
-    }
-
     return { removed, kept: [...keep].sort() }
   }
 
-  /**
-   * push 出闸门：把 push() 的异常归一成结构化结果，snapshot / rollback 共用。
-   * 分叉（push-diverged）是「同步停摆」的一等状态，网络/鉴权失败是可重试的
-   * push-failed——两者都以 pushed=false 冒到上层，让 /save 与前端不再假装
-   * 「已保存」（终审 P2-15）。
-   */
-  async #pushThroughGate(): Promise<{ pushed: boolean; reason?: string; baseSnapshotId?: string }> {
-    if (!this.#pushOnCommit) return { pushed: false, reason: 'disabled' }
-    try {
-      return await this.push()
-    } catch (error) {
-      this.#onWarn(
-        `推送失败（本地快照仍有效）：${error instanceof Error ? error.message : String(error)}`,
-      )
-      const diverged = error instanceof SnapshotError && error.code === 'push-diverged'
-      const detail =
-        diverged && error.detail && typeof error.detail === 'object'
-          ? (error.detail as { baseSnapshotId?: string })
-          : undefined
-      return {
-        pushed: false,
-        reason: diverged ? 'diverged' : 'push-failed',
-        baseSnapshotId: detail?.baseSnapshotId,
-      }
-    }
-  }
-
-  /**
-   * 完整流水线：capture → commit → rotate → push。
-   *
-   * `options.push = false`：只做本地快照、不推远端。用于无痕闸门——本地磁盘上本来
-   * 就已经有这些数据，多一份 commit 不扩大暴露面；而停掉 push 才是真正的边界。
-   * 旧实现是整条链路跳过，结果一台机器上一旦有个被误标无痕的会话，备份就永久停摆。
-   */
-  async snapshot(trigger: SnapshotTrigger, options: SnapshotOptions = {}): Promise<SnapshotResult> {
+  async snapshot(trigger: SnapshotTrigger): Promise<SnapshotResult> {
     const manifest = await this.capture(trigger)
-    // V62-26：commit() 里已经把带 commit hash 的 manifest amend 进同一提交，
+    // commit() 里已经把带 commit hash 的 manifest amend 进同一提交，
     // 它返回的 manifest 就是最终版本（提交里的那份），这里无需再写工作区。
     const { commit, tag, manifest: finalManifest } = await this.commit(manifest)
-
-    // 注意顺序：先 rotate 再 push，这样推送的就是"已经清理干净"的状态。
-    // push:false 时 rotate 只清本地 tag，别去删远端（见 rotate 的注释）。
-    const { removed } = await this.rotate({ pruneRemoteTags: options.push !== false })
-    // push 失败不致命：本地快照（capture + commit）已经落地有效，推送只是同步到远端。
-    // 若把 push 失败抛成整个快照失败，上层 idle 防抖会因 lastSnapshotAt 未刷新而疯狂重试，
-    // 每次重试又 push 失败，git 操作拖死 agent（真机事故：思考 5 分钟无响应）。
-    if (options.push === false) {
-      return {
-        manifest: finalManifest,
-        commit,
-        tag,
-        pushed: false,
-        pushReason: options.pushSkipReason ?? 'push-disabled',
-        removed,
-      }
-    }
-    const push = await this.#pushThroughGate()
-    return {
-      manifest: finalManifest,
-      commit,
-      tag,
-      pushed: push.pushed,
-      pushReason: push.reason,
-      pushBaseSnapshotId: push.baseSnapshotId,
-      removed,
-    }
+    const { removed } = await this.rotate()
+    return { manifest: finalManifest, commit, tag, removed }
   }
 
   /** UI 时间轴数据源：按时间倒序。 */
@@ -755,19 +449,6 @@ export class SnapshotEngine {
     const head = await this.#git.run(['rev-parse', 'HEAD'])
     assertGitOk(head, ['rev-parse', 'HEAD'], 'git-rev-parse-failed')
 
-    // 把 revert 提交推给远端：不回推的话，下次冷启动 `pull --ff-only` 看到「本地领先远端」
-    // 直接 fatal → pull-conflict → 整机 degraded（终审 P1-③：一键回退 + 重启 = 只读停摆）。
-    // 走与 snapshot 相同的 push 出闸门（P2-15）：分叉/失败统一分类、告警与冒泡。
-    if (this.#remote.trim()) {
-      await this.#ensureRemote()
-      const outcome = await this.#pushThroughGate()
-      if (!outcome.pushed) {
-        this.#onWarn(
-          `回退提交未能推送到远端（${outcome.reason ?? 'push-failed'}）：` +
-            '本地回退已生效，但远端仍停留在回退前的状态；下次启动可能报分叉，请手工同步远端。',
-        )
-      }
-    }
     return { commit: head.stdout.trim() }
   }
 
@@ -821,7 +502,7 @@ export class SnapshotEngine {
   async #ensureRepo(): Promise<void> {
     const probe = await this.#git.run(['rev-parse', '--git-dir'])
     if (probe.code !== 0) {
-      const init = await this.#git.run(['init', '-b', this.#branch])
+      const init = await this.#git.run(['init', '-b', 'main'])
       if (init.code !== 0) {
         throw new SnapshotError('git-init-failed', `git init 失败：${init.stderr.trim()}`)
       }
@@ -835,7 +516,6 @@ export class SnapshotEngine {
       // 已存在的仓库也可能是陌生仓库（repo.path 指向了别人的项目目录），
       // 先验证归属，再补 .gitignore（v0.3.5 之前从未写过它）。
       await this.#assertNotNested()
-      await this.#assertRepoOwnership()
       await this.#ensureGitignore()
     }
     // 新旧仓库都钉死行尾策略：清单里记的是工作区字节的 sha256。
@@ -862,35 +542,6 @@ export class SnapshotEngine {
         'repo-hijack',
         `repo.path 嵌套在另一个 Git 仓库内（仓库根「${toplevel.stdout.trim()}」≠ 数据根「${this.#root}」），在此 git add -A 会把外层项目文件一并提交推送，拒绝快照`,
         { toplevel: top, root },
-      )
-    }
-  }
-
-  /**
-   * 防御「repo.path 指向陌生 git 仓库」：目录里已有一个 git 仓库时，它可能是
-   * 用户的项目仓库（origin 指向项目远程）。若直接在这里 `git add -A` + commit +
-   * push，会污染外层仓库、并把记忆推送到项目远程。
-   *
-   * 归属的尺子是 origin：dsm 专用仓库的 origin 要么与配置一致，要么（纯本地）没有。
-   * 一旦 origin 指向别处，就是劫持，宁可拒快照也不能往别人的仓库里塞记忆。
-   */
-  async #assertRepoOwnership(): Promise<void> {
-    const url = await this.#git.run(['remote', 'get-url', 'origin'])
-    if (url.code !== 0) return // 无 origin：纯本地 dsm 仓库，安全。
-    const existing = url.stdout.trim()
-    if (this.#remote.trim()) {
-      if (existing !== this.#remote) {
-        throw new SnapshotError(
-          'repo-hijack',
-          `repo.path 指向的仓库已绑定 remote「${existing}」，与配置「${this.#remote}」不一致，拒绝快照`,
-          { existing, configured: this.#remote },
-        )
-      }
-    } else {
-      throw new SnapshotError(
-        'repo-hijack',
-        `repo.path 指向的仓库已绑定 remote「${existing}」，但未配置同步远端，拒绝快照（这是别人的仓库）`,
-        { existing },
       )
     }
   }
@@ -1245,12 +896,4 @@ function kindOf(path: string): SnapshotFileEntry['kind'] {
 /** agentId 可能包含路径分隔符（理论上不该有），落文件名前先消毒。 */
 function sanitizeName(value: string): string {
   return value.replace(/[^0-9A-Za-z._-]/g, '_').slice(0, 120) || 'anonymous'
-}
-
-/**
- * push 被拒是否因为"远端有本地没有的提交"（非网络抖动、非鉴权失败）。
- * 这类分叉重试多少次都一样，只能 pull --rebase；其它错误（网络、权限）走退避重试。
- */
-function isPushDiverged(stderr: string): boolean {
-  return /non-fast-forward|fetch first|rejected|tip of your current branch/i.test(stderr)
 }

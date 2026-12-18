@@ -45,11 +45,6 @@ export interface MemoryToolDeps {
   readonly assertWritable?: (operation: string) => void
   /** 无痕闸门：会话为无痕时，写类工具（remember/forget）一律拒写；缺省则不拦（兼容老路径）。 */
   readonly isEphemeral?: (sessionId: string) => boolean
-  /**
-   * 跨设备活动日志（snapshot / push / restore / conflict）。
-   * 返回已格式化的一行摘要数组；缺失则不注册 `memory_activity`。
-   */
-  readonly activity?: (limit: number, device?: string) => Promise<string[]>
   readonly onWarn: (message: string) => void
 }
 
@@ -312,39 +307,6 @@ export function registerMemoryTools(
         return `${total} entries (${rows.map((row) => `${row.kind}: ${row.n}`).join(', ')}), last update ${when}`
       } catch {
         return 'memory is not ready yet'
-      }
-    },
-  })
-
-  register('memory_activity', {
-    description:
-      'List recent cross-device sync activity recorded by every DSH sharing this memory repository: snapshots, pushes, '
-      + 'restores and divergence conflicts, newest first. Use it when the user asks what another device did, whether '
-      + 'sync is working, or which machine wrote a given snapshot.',
-    parameters: {
-      type: 'object',
-      properties: {
-        limit: { type: 'number', description: 'Max entries to return (1-100, default 20).' },
-        device: { type: 'string', description: 'Only this device id (e.g. QS-DT). Omit to merge all devices.' },
-      },
-      additionalProperties: false,
-    },
-    output: TEXT_OUTPUT,
-    timeoutMs: 10_000,
-    execute: async (args: { limit?: unknown; device?: unknown }) => {
-      if (deps.activity === undefined) return 'activity log is not ready yet'
-      const limit =
-        typeof args.limit === 'number' && Number.isFinite(args.limit)
-          ? Math.min(100, Math.max(1, Math.trunc(args.limit)))
-          : 20
-      const device = typeof args.device === 'string' && args.device.trim() !== '' ? args.device.trim() : undefined
-      try {
-        const lines = await deps.activity(limit, device)
-        if (lines.length === 0) return 'no activity recorded yet'
-        return lines.join('\n')
-      } catch (error) {
-        deps.onWarn(`memory_activity 读取失败：${error instanceof Error ? error.message : String(error)}`)
-        return 'activity log is not readable'
       }
     },
   })

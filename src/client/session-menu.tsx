@@ -147,7 +147,7 @@ function NewSessionForm(): ReactNode {
           </span>
           <span className='dsm-choice-title'>正常会话</span>
           <span className='dsm-choice-body'>
-            记忆<b>可读可写</b>。对话会被提炼成记忆条目，随快照同步到其他设备。
+            记忆<b>可读可写</b>。对话会被提炼成记忆条目，随本地快照保存。
           </span>
           <span className='dsm-choice-foot'>推荐 · 会积累人格与长期记忆</span>
         </button>

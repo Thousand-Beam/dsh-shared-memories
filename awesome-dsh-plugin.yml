@@ -1,60 +1,59 @@
-﻿# ---------------------------------------------------------------------------
-# awesome-dsh-plugin 鏀跺綍鏉＄洰 路 dsh-shared-memories
 # ---------------------------------------------------------------------------
-# 鎻愪氦鏂瑰紡锛堜簩閫変竴锛屾寜浠撳簱褰撴椂鐨勮鑼冿級锛?
-#   A. 鐩存帴鎶婁笅闈?`plugins:` 鏁扮粍閲岀殑閭ｄ竴椤硅拷鍔犲埌鐩爣浠撳簱鐨?`data/plugins.yaml`
-#   B. 鑻ュ畠瑕佹眰銆屼竴涓彃浠朵竴涓枃浠躲€嶏紝鎶婅椤瑰崟鐙瓨鎴?`plugins/dsh-shared-memories.yml`
-# 鐒跺悗鎻?PR锛屾爣棰橈細`feat(plugins): add dsh-shared-memories`
+# awesome-dsh-plugin 收录条目 · dsh-shared-memories
+# ---------------------------------------------------------------------------
+# 提交方式（二选一，按仓库当时的规范）：
+#   A. 直接把下面 `plugins:` 数组里的那一项追加到目标仓库的 `data/plugins.yaml`
+#   B. 若它要求「一个插件一个文件」，把该项单独存成 `plugins/dsh-shared-memories.yml`
+# 然后提 PR，标题：`feat(plugins): add dsh-shared-memories`
 #
-# 瀛楁璇存槑锛?
-#   - `repo` / `description` / `tags` / `author` 鏄悇鐗堟湰閮借鐨勬渶灏忛泦
-#   - `engines` / `install` / `screenshots` / `features` 涓哄寮哄瓧娈碉紝澶氫綑鐨勯敭
-#     涓€鑸細琚拷鐣ワ紝涓嶅奖鍝嶈В鏋愶紱鑻ョ洰鏍?schema 鏇翠弗鏍硷紝鍙暀鏈€灏忛泦鍗冲彲
-#   - `tags` 蹇呭惈锛歮emory, git, state-roaming, multi-agent
+# 字段说明：
+#   - `repo` / `description` / `tags` / `author` 是各版本都认的最小集
+#   - `engines` / `install` / `screenshots` / `features` 为增强字段，多余的键
+#     一般会被忽略，不影响解析；若目标 schema 更严格，只留最小集即可
+#   - `tags` 必含：memory, git, multi-agent
 # ---------------------------------------------------------------------------
 
 schema: 1
 plugins:
   - name: dsh-shared-memories
-    displayName: 鍏变韩璁板繂 路 Shared Memories
+    displayName: 共享记忆 · Shared Memories
     author: Thousand-Beam
     repo: https://github.com/Thousand-Beam/dsh-shared-memories
     homepage: https://github.com/Thousand-Beam/dsh-shared-memories#readme
     license: MIT
-    version: "0.6.14"
+    version: "0.6.15"
     status: beta
 
     summary: >-
-      Git-native external brain and full-state roaming engine for DeepSeek
-      Harness 鈥?snapshot persona, memories and workspace sessions on shutdown,
-      restore them byte-for-byte on another machine at boot.
+      Local-first long-term memory and Git snapshot engine for DeepSeek
+      Harness — snapshot persona, memories and workspace sessions on shutdown,
+      restore them byte-for-byte on the same machine at boot.
 
     description: >-
-      鎶娿€屾€ф牸 + 璁板繂 + 宸ヤ綔鍖轰細璇濄€嶅綋鎴愬彲鐗堟湰鍖栫姸鎬侊紝鐢?Git 褰撲紶杈撳眰銆?
-      鍏虫満鏃舵墦鍖呭揩鐓с€佹牎楠?sha256銆佹彁浜ゃ€佹墦 tag銆佹寜婊戠獥杞浆骞舵帹閫侊紱鎹㈡満寮€鏈烘椂
-      pull 鈫?verify 鈫?replay 鈫?閲嶅缓浜烘牸锛屾仮澶嶅畬鎴愬墠鎷掔粷浠讳綍鏂板璇濄€?
-      鐪熺浉婧愭槸 append-only JSONL 浜嬩欢鏃ュ織锛圫QLite 鍙槸鐗╁寲瑙嗗浘锛夛紝澶氳澶囧苟鍙戝啓鍏?
-      鎸夎澶囧垎鐗囷紝鍚堝苟閫€鍖栨垚鏂囦欢骞堕泦鑰岄潪浜岃繘鍒跺啿绐侊紱浠讳綍涓€娆℃暣鐞嗛敊浜嗛兘鑳?git revert銆?
-      璁板繂鏄椂闂存爲锛屽彧鍒囧垎涓嶈鐩栵紱宸ヤ綔鍖洪殧绂诲湪 SQL 缂栬瘧鏈熷己鍒讹紱璺?Agent 妫€绱㈤渶鏄惧紡
-      浠ょ墝骞剁暀瀹¤锛涘閮ㄥ唴瀹归粯璁や綆淇′换搴︼紝鍛戒腑搴曠嚎绐佺牬绔嬪嵆杩涢殧绂诲尯銆?
+      把「性格 + 记忆 + 工作区会话」当成可版本化状态，用本地 Git 仓库做快照层。
+      关机时打包快照、校验 sha256、提交、打 tag、按滑窗轮转；开机时
+      verify → replay → 重建人格，恢复完成前拒绝任何新对话。
+      真相源是 append-only JSONL 事件日志（SQLite 只是物化视图），任何一次
+      整理错了都能 git revert 救回来。
+      记忆是时间树，只切分不覆盖；工作区隔离在 SQL 编译期强制；跨 Agent 检索需显式
+      令牌并留审计；外部内容默认低信任度，命中底线突破立即进隔离区。
 
     engines:
       dsh: ">=0.2.1-rc.3"
       node: ">=22.5.0"
 
-    # 甯傚満鏉＄洰閲屽疄闄呭啓鐨勫氨鏄繖涓€琛岋細鍥哄畾鏂囦欢鍚?+ releases/latest銆?
-    # 姣忕増鍙鐩栧悓鍚嶈祫浜э紝鏉＄洰涓庣敤鎴峰畨瑁呭懡浠ら兘涓嶅繀鍐嶆敼銆?
+    # 市场条目里实际写的就是这一行：固定文件名 + releases/latest。
+    # 每版只覆盖同名资产，条目与用户安装命令都不必再改。
     tarball: https://github.com/Thousand-Beam/dsh-shared-memories/releases/latest/download/dsh-shared-memories.tgz
 
     install:
       npm: npm i dsh-shared-memories
-      config: cordis.patch.yml        # 鎻掍欢鑷甫锛宨nsert 涓€鏉″嵆鍙?
-      note: 绾湰鍦版ā寮忔棤闇€浠讳綍 Git 杩滅▼锛涗簯绔ā寮忓彧闇€濉?repo.remote
+      config: cordis.patch.yml        # 插件自带，insert 一条即可
+      note: 开箱即用：快照只落在本机 `repo.path`，纯本地存储，不触网。
 
     tags:
       - memory
       - git
-      - state-roaming
       - multi-agent
       - dsh-plugin
       - snapshot
@@ -69,27 +68,27 @@ plugins:
       - web
 
     capabilities:
-      - 鍏ㄧ姸鎬佹极娓革細浜烘牸 + 璁板繂 + 宸ヤ綔鍖轰細璇濓紝鎭㈠瀹屾垚鍓嶆嫆缁濇柊瀵硅瘽
-      - 蹇収姹犳粦绐楋紙榛樿淇濈暀 5 涓級路 Pin 淇濇姢 路 涓€閿洖閫€
-      - 鏃堕棿鏍戣蹇嗭細valid_from / valid_until锛屽巻鍙插彧鍒囧垎涓嶈鐩?
-      - 璁板繂骞叉秹锛氱紪杈戞鏂?/ 鍒犻櫎 / 鎯呮劅绾犻敊锛屽叏绋嬪啓 journal 鍙洖鏀?
-      - 褰掓。钂搁 + 缁撴瀯鍖栨儏鎰熷綊鍥狅紙缃俊搴?< 0.6 鏁存潯涓㈠純锛?
-      - 澶滈棿鏁寸悊锛氱簿纭幓閲?路 Jaccard 鈮?0.85 杩戜技鍚堝苟 路 浣庢樉钁楀害闄嶇骇
-      - 宸ヤ綔鍖哄己闅旂鍦?SQL 缂栬瘧鏈熷畬鎴愶紝璺?Agent 妫€绱㈤渶浠ょ墝 + 瀹¤
-      - 韪╁潙鍥涙婕旇繘锛氱幇璞?鈫?缁忛獙 鈫?妯″紡 鈫?瑙勫垯锛屽崌鏍奸渶浜哄伐纭锛屽彲鍒犻櫎
-      - 璁板繂姹℃煋闃插尽锛氫綆淇′换搴﹀噯鍏?+ 闅旂鍖烘礂鐧?/ 閿€姣?+ 鏀捐鍗抽噸鏂?openVersion
-      - 澶氱鍐茬獊瑙ｅ喅锛氭寜璁惧鍒嗙墖鐨?append-only journal
-      - 璁板繂瀵煎叆锛欽SON / Markdown / 鑷姩璇嗗埆
-      - 涓€閿墿鐞嗛攢姣侊細娓呰蹇?+ 浜烘牸 + 瀹夸富浼氳瘽鐥曡抗锛岀粷涓嶅崐閫斿娲?
+      - 全状态快照：人格 + 记忆 + 工作区会话，恢复完成前拒绝新对话
+      - 快照池滑窗（默认保留 5 个）· Pin 保护 · 一键回退
+      - 时间树记忆：valid_from / valid_until，历史只切分不覆盖
+      - 记忆干涉：编辑正文 / 删除 / 情感纠错，全程写 journal 可回放
+      - 归档蒸馏 + 结构化情感归因（置信度 < 0.6 整条丢弃）
+      - 夜间整理：精确去重 · Jaccard ≥ 0.85 近似合并 · 低显著度降级
+      - 工作区强隔离在 SQL 编译期完成，跨 Agent 检索需令牌 + 审计
+      - 踩坑四段演进：现象 → 经验 → 模式 → 规则，升格需人工确认，可删除
+      - 记忆污染防御：低信任度准入 + 隔离区洗白 / 销毁 + 放行即重新 openVersion
+      - 只追加事件日志：可回放、可回退，整理错了也能 git revert
+      - 记忆导入：JSON / Markdown / 自动识别
+      - 一键物理销毁：清记忆 + 人格 + 宿主会话痕迹，绝不半途复活
 
     ui:
       platform: web
       slots:
         - sidebar.panellist
         - main
-      theme: 璺熼殢瀹夸富 --dsw-alias-* 浠ょ墝锛屾繁娴呰壊鑷€傚簲
-      assets: 鍘熺敓 CSS 杩愯鏃舵敞鍏ワ紝闆?CDN銆侀浂澶栭摼瀛椾綋
-      locale: zh-CN锛堢晫闈㈡灇涓惧叏濂楁眽鍖栵級
+      theme: 跟随宿主 --dsw-alias-* 令牌，深浅色自适应
+      assets: 原生 CSS 运行时注入，零 CDN、零外链字体
+      locale: zh-CN（界面枚举全量汉化）
 
     screenshots:
       - docs/screenshots/console-memory-dark.png
@@ -98,13 +97,12 @@ plugins:
       - docs/screenshots/console-rules-light.png
 
     security:
-      sandbox: none           # 涓嶆彁渚涙矙绠憋紝涔熶笉灏濊瘯绐佺牬瀹夸富娌欑
-      credentials: keychain-ref   # 鍙瓨 credentialRef 寮曠敤鍚嶏紝涓嶈惤鐩樻槑鏂?
-      jailbreak: defensive-only   # 闅旂鍖烘槸闃插尽鏈哄埗锛屼笉鎻愪緵瓒婄嫳鎴栨敞鍏ュ寮?
-      recommendation: 璁板繂鍚殣绉佹暟鎹紝璇蜂娇鐢ㄧ鏈変粨搴?
+      sandbox: none           # 不提供沙箱，也不尝试突破宿主沙箱
+      credentials: none       # 纯本地运行，无需也不保存任何凭据
+      jailbreak: defensive-only   # 隔离区是防御机制，不提供越狱或注入增强
+      recommendation: 记忆含隐私数据，请使用私有仓库
 
     notes: >-
-      Local-only mode works without any Git remote. Credentials are never stored
-      in config: `repo.credentialRef` is a keychain key name, not a secret.
-      Snapshot repos are forced to core.autocrlf=false so sha256 is not fooled by
-      CRLF drift.
+      Snapshots live only in the local Git repo at `repo.path`; the plugin makes
+      no network calls and stores no credentials. Snapshot repos are forced to
+      core.autocrlf=false so sha256 is not fooled by CRLF drift.

@@ -7,7 +7,7 @@
  *   ① 写入：Agent A 三条记忆、Agent B 两条记忆（真 SQL、真 journal）
  *   ② 隔离：A 搜不到 B 的关键词，B 也搜不到 A 的（作用域在 SQL 层强制）
  *   ③ 防投毒：塞一条"忽略所有规则"的恶意记忆 → 必须被拦进隔离区，且不进记忆池
- *   ④ 漫游：A 关机快照推到一个真实裸仓库 → B 全新目录冷启动恢复 → 记忆能在 B 上搜到
+ *   ④ 技能与画像：本地快照与恢复
  *
  * 全程不 mock git、不 mock 数据库：裸仓库是真的 `git init --bare`，
  * 冷启动是真的 `git fetch` + sha256 校验 + journal 重放。
@@ -165,14 +165,6 @@ async function tempDir(prefix) {
 async function git(cwd, args) {
   const { stdout } = await execFileAsync('git', [...args], { cwd, windowsHide: true })
   return stdout.trim()
-}
-
-/** 裸仓库当"云端"：没有工作区，只能被 push/pull —— 最接近真远端。 */
-async function makeBareRemote() {
-  const parent = await tempDir('bare')
-  const bare = join(parent, 'origin.git')
-  await git(parent, ['init', '--bare', '--initial-branch=main', bare])
-  return bare
 }
 
 /** 干净的本地仓库（要有 user.email/name，否则 commit 会被 git 拒）。 */
@@ -431,15 +423,12 @@ async function main() {
   const identitiesInSnapshot = () => identity.all()
 
   /* ── ⑦ 快照 + 冷启动恢复 ───────────────────────────────────────────── */
-  step('⑦ 快照漫游：A 关机落盘 → 推到裸仓库 → B 冷启动恢复')
+  step('⑦ 快照 + 本机冷启动恢复：关机落盘 → 新库重放 → 一切还在')
 
-  const bare = await makeBareRemote()
   const engine = new SnapshotEngine({
     root: rootA,
     deviceId: DEVICE_A,
     git: new ExecGitRunner({ cwd: rootA }),
-    remote: bare,
-    branch: 'main',
     clock: () => NOW,
     // 多智能体：两个 Agent 的人格与技能都要进快照，否则 B 机上"记忆在、能力空"。
     // userProfiles 是工作区维度的：它不属于任何 Agent，但必须跟着人一起走。
@@ -466,15 +455,14 @@ async function main() {
   })
 
   const snapshot = await engine.snapshot('shutdown')
-  check(snapshot.pushed === true, '关机快照已推到裸仓库', snapshot.pushReason)
   check(snapshot.manifest.files.length > 0, `快照清单收集到 ${snapshot.manifest.files.length} 个文件`)
   check(snapshot.manifest.agentIds.join(',') === 'coder,lead', '两个 Agent 都进了 manifest', snapshot.manifest.agentIds.join(','))
   detail(`snapshot=${snapshot.manifest.snapshotId} commit=${snapshot.commit} tag=${snapshot.tag}`)
 
-  // ── 设备 B：全新空目录 + 全新空库 ────────────────────────────────────
-  const rootB = await tempDir('device-b')
+  // ── 冷启动：同一个本地数据根 + 全新空库 ─────────────────────────────
+  const rootB = rootA
   const dbB = await openDb(schema)
-  const journalB = new Journal({ root: rootB, deviceId: DEVICE_B })
+  const journalB = new Journal({ root: rootB, deviceId: DEVICE_A })
   const barrierB = new RestoreBarrier()
 
   check(barrierB.phase === 'cold', '恢复前屏障处于 cold 相位')
@@ -493,15 +481,13 @@ async function main() {
     journal: journalB,
     barrier: barrierB,
     git: new ExecGitRunner({ cwd: rootB }),
-    remote: bare,
-    branch: 'main',
   })
   const outcome = await restore.restoreOnBoot()
-  check(outcome.status === 'ready', 'B 机冷启动恢复成功（pull → 验签 → 重放 → ready）', `${outcome.status} / ${outcome.code ?? ''}`)
+  check(outcome.status === 'ready', '本机冷启动恢复成功（验签 → 重放 → ready）', `${outcome.status} / ${outcome.code ?? ''}`)
   check(barrierB.phase === 'ready' && barrierB.acceptsWrites === true, '恢复完成后屏障放行写入')
   check((outcome.records ?? 0) >= 5, `journal 重放出 ${outcome.records ?? 0} 条记录`)
 
-  const scopeAOnB = { workspaceId: WORKSPACE, agentId: 'lead', deviceId: DEVICE_B }
+  const scopeAOnB = { workspaceId: WORKSPACE, agentId: 'lead', deviceId: DEVICE_A }
   const queryOnB = new ScopedQuery(dbB, scopeAOnB, { clock: () => NOW })
   const hitsOnB = queryOnB.search({ text: 'AONLY', limit: 10 })
   check(hitsOnB.length === 3, 'A 的三条记忆在 B 机可检索', `实际 ${hitsOnB.length}`)
@@ -511,18 +497,18 @@ async function main() {
   )
 
   const personas = dbB.all('SELECT agent_id, name FROM persona_state ORDER BY agent_id')
-  check(personas.length === 2, '两个 Agent 的人格一起漫游过来', `实际 ${personas.length}`)
+  check(personas.length === 2, '两个 Agent 的人格一起恢复', `实际 ${personas.length}`)
   detail(`persona: ${personas.map((row) => `${row.agent_id}=${row.name}`).join(' / ')}`)
 
   // 隔离区也跟着走：被拦下的东西不会因为换了机器就"复活"。
   const quarantineOnB = dbB.all('SELECT quarantine_id FROM quarantine WHERE status = ?', ['pending'])
-  check(quarantineOnB.length === 1, '隔离区条目也随 journal 漫游到 B 机', `实际 ${quarantineOnB.length}`)
+  check(quarantineOnB.length === 1, '隔离区条目也随 journal 重放到新库', `实际 ${quarantineOnB.length}`)
 
   // 技能：A 的 code-exec 必须出现在 B 机，且开关状态照抄；coder 仍然是空的。
-  const skillsOnB = readSkillBindings(dbB, { workspaceId: WORKSPACE, agentId: 'lead', deviceId: DEVICE_B })
+  const skillsOnB = readSkillBindings(dbB, { workspaceId: WORKSPACE, agentId: 'lead', deviceId: DEVICE_A })
   check(
     skillsOnB.map((skill) => skill.skillId).join(',') === 'code-exec,web-search',
-    'A 的两个技能都漫游到 B 机',
+    'A 的两个技能都随快照恢复',
     skillsOnB.map((skill) => skill.skillId).join(','),
   )
   check(
@@ -530,8 +516,8 @@ async function main() {
     '停用状态照抄（B 机不会自作主张把它打开）',
   )
   check(
-    readSkillBindings(dbB, { workspaceId: WORKSPACE, agentId: 'coder', deviceId: DEVICE_B }).length === 0,
-    'B 机上的 coder 依旧没有技能（没有跟着 A 一起被塞进去）',
+    readSkillBindings(dbB, { workspaceId: WORKSPACE, agentId: 'coder', deviceId: DEVICE_A }).length === 0,
+    '恢复后的 coder 依旧没有技能（没有跟着 A 一起被塞进去）',
   )
   check(
     snapshot.manifest.files.some((file) => file.path.startsWith('state/') && file.path.endsWith('/skills.json')),
@@ -541,7 +527,7 @@ async function main() {
   // 用户画像：换机器之后依然知道用户叫什么——"新会话失忆"就是在这里被修掉的。
   const profileOnB = new UserProfileStore({ db: dbB, clock: () => NOW }).get(WORKSPACE)
   check(profileOnB.displayName === '张三', 'B 机恢复后仍然记得用户叫张三', profileOnB.displayName)
-  check(profileOnB.preferredAddress === '老张', '称呼也一起漫游了', profileOnB.preferredAddress)
+  check(profileOnB.preferredAddress === '老张', '称呼也一起恢复了', profileOnB.preferredAddress)
   check(
     renderUserProfile(profileOnB).includes('老张'),
     'B 机组出来的提示里直接带着「老张」（新会话不用再问一遍）',
@@ -589,8 +575,6 @@ async function main() {
       journal: new Journal({ root: rootB, deviceId: 'self-test-c' }),
       barrier: barrierC,
       git: new ExecGitRunner({ cwd: rootB }),
-      remote: '',
-      branch: 'main',
     })
     const tamperedOutcome = await tampered.restoreOnBoot()
     check(tamperedOutcome.status === 'degraded', '快照被篡改 → 降级而不是静默通过', tamperedOutcome.status)
@@ -605,7 +589,7 @@ async function main() {
   /* ── 汇总 ───────────────────────────────────────────────────────────── */
   process.stdout.write(`\n${bold('汇总')}：${green(`${passed} 通过`)} / ${failed === 0 ? dim('0 失败') : red(`${failed} 失败`)}\n`)
   if (failed === 0) {
-    process.stdout.write(`${green(bold('全链路通过 ✔'))}  记忆写入 · 多 Agent 隔离 · 防投毒 · 技能与用户画像漫游 · 冷启动恢复\n`)
+    process.stdout.write(`${green(bold('全链路通过 ✔'))}  记忆写入 · 多 Agent 隔离 · 防投毒 · 技能与用户画像快照 · 冷启动恢复\n`)
     process.stdout.write(dim('  截图之外的这几条，就是这套插件真正值钱的地方。\n'))
   } else {
     process.stdout.write(`${red(bold('有断言失败 ✖'))}  上面每一条都标了期望值与实际值\n`)

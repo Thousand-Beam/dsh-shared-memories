@@ -27,7 +27,7 @@ git ls-files | grep -Ei 'memory\.db|node_modules|\.test-build|credential|token'
 - [x] `LICENSE` = MIT
 - [x] `README.md` 有安装、配置、能力、安全边界
 - [x] `awesome-dsh-plugin.yml` 条目可用（YAML 已验过）
-- [x] 全局无硬编码凭据（凭据只存 `credentialRef` 引用名）
+- [x] 全局无硬编码凭据（纯本地运行，配置不含任何令牌或密钥）
 - [x] `.gitignore` 排掉 `node_modules/ lib/ .test-build/ preview/out/ *.db`
 
 ---
@@ -42,9 +42,9 @@ git config core.autocrlf false          # ⚠️ 关键：CRLF 会让快照 sha2
 git add -A
 git status --short                      # 再肉眼过一遍暂存内容
 
-git commit -m "feat: initial release v0.1.0 — Git-native external brain for DSH
+git commit -m "feat: initial release v0.1.0 — local Git-native long-term memory for DSH
 
-- full-state roaming: persona + memories + workspace sessions
+- full-state local snapshots: persona + memories + workspace sessions
 - snapshot pool with sliding window, pin protection and rollback
 - temporal tree memory (valid_from/valid_until), never overwrite history
 - workspace isolation enforced in the SQL compiler, audited global search
@@ -67,7 +67,7 @@ git log --oneline | head -5
 ```bash
 git tag -a v0.1.0 -m "v0.1.0 — 首个可发布版本
 
-Full-state roaming, temporal tree memory, snapshot pool, quarantine defence,
+Full-state local snapshots, temporal tree memory, snapshot pool, quarantine defence,
 zh-CN web console (native CSS, zero CDN)."
 
 git tag -n1                             # 确认 tag 信息
@@ -80,7 +80,7 @@ git tag -n1                             # 确认 tag 信息
 ```bash
 # 3.1 建仓库（私有；记忆是隐私数据）
 gh repo create dsh-shared-memories --private \
-  --description "Git-native external brain and full-state roaming engine for DeepSeek Harness"
+  --description "Local Git-native long-term memory and snapshot engine for DeepSeek Harness"
 
 # 没有 gh CLI 就用网页建，然后：
 # git remote add origin git@github.com:Thousand-Beam/dsh-shared-memories.git
@@ -102,7 +102,7 @@ git ls-remote --tags origin
 ## 4. GitHub 仓库设置（网页）
 
 1. **About** → Description 填 package.json 的描述；Topics 加：
-   `dsh-plugin` `deepseek-harness` `memory` `git` `state-roaming` `multi-agent` `temporal-tree`
+   `dsh-plugin` `deepseek-harness` `memory` `git` `local-first` `multi-agent` `temporal-tree`
 2. **Visibility** 保持 **Private**（除非你确认记忆内容可公开）。
 3. **Releases** → Draft a new release → 选 tag `v0.1.0` → 标题 `v0.1.0 · 关机即快照，开机即还原`，正文用下面这段：
 
@@ -110,7 +110,7 @@ git ls-remote --tags origin
 首个可发布版本。
 
 ### 能力
-- 全状态漫游：人格 + 记忆 + 工作区会话，恢复完成前拒绝新对话
+- 全状态快照：人格 + 记忆 + 工作区会话，恢复完成前拒绝新对话
 - 快照池滑窗（默认 5）+ Pin 保护 + 一键回退
 - 时间树记忆：`valid_from` / `valid_until`，只切分不覆盖
 - 工作区隔离在 SQL 编译期强制；跨 Agent 检索需令牌 + 审计
@@ -167,12 +167,12 @@ PR 正文模板：
 - 许可：MIT
 
 ### 一句话
-把人格、记忆与工作区会话打成 Git 快照，换机开机还原到同一状态。
+把人格、记忆与工作区会话打成本地 Git 快照，开机还原到同一状态。
 
 ### 为什么不重复
-真相源是 append-only JSONL 事件日志（SQLite 只是物化视图），多设备按设备分片、
-合并即文件并集；记忆是带 valid_from/valid_until 的时间树；工作区隔离在 SQL
-编译期强制，跨 Agent 检索需令牌并留审计。
+真相源是 append-only JSONL 事件日志（SQLite 只是物化视图），可回放、可回退；
+记忆是带 valid_from/valid_until 的时间树；工作区隔离在 SQL 编译期强制，
+跨 Agent 检索需令牌并留审计。
 
 ### 自查
 - [x] dsh.engines.dsh 已声明（>=0.2.1-rc.3）

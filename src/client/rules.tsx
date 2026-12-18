@@ -198,7 +198,7 @@ export function RulesView(): ReactNode {
                 />
               </label>
               {/* 「成长刻度」（内部字段 age）已从界面隐去：
-                  它只存库、只随快照漫游，不参与提示渲染。人格由下面的特质驱动，
+ 它只存库、只随快照保存，不参与提示渲染。人格由下面的特质驱动，
                   界面上再放一个数字，只会诱导用户去调它、也诱导模型去念它。 */}
             </div>
 
@@ -562,7 +562,7 @@ function ConfirmPersonaDialog(props: {
  * 人格段直接复用 `shared/persona-tone.ts` 里那份常量与倾向格式化函数，
  * 与 `host/prompt/sections.ts` 的 `renderPersona` 是同一份来源——
  * 预览一旦比真实提示"更漂亮"，用户就会以为模型看到了他看不到的东西。
- * 这里**不出现年龄**：那个字段只存库、只随快照漫游，不参与渲染。
+ * 这里**不出现年龄**：那个字段只存库、只随快照保存，不参与渲染。
  */
 function renderPersonaMarkdown(persona: PersonaDoc, items: RuleItem[]): string {
   const lines: string[] = []

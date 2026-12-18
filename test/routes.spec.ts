@@ -156,8 +156,6 @@ async function makeHarness(
   options: {
     ready?: boolean
     connection?: ConnectionLike
-    saveNowPushed?: boolean
-    saveNowBaseSnapshotId?: string
     restoreEngine?: unknown
   } = {},
 ): Promise<Harness | undefined> {
@@ -213,7 +211,6 @@ async function makeHarness(
     root,
     deviceId: 'dev-routes',
     git: new ExecGitRunner({ cwd: root }),
-    branch: 'main',
     clock: () => NOW,
     collectState: () => ({
       agents: [{ agentId: AGENT, workspaceIds: [WORKSPACE], persona: { name: '大肥鱼', age: 11 }, sessions: ['sess-1'] }],
@@ -241,12 +238,9 @@ async function makeHarness(
       const result = await engine.snapshot('manual')
       return {
         snapshotId: result.manifest.snapshotId,
-        pushed: options.saveNowPushed ?? true,
-        pushBaseSnapshotId: options.saveNowBaseSnapshotId,
+        commit: result.commit,
       }
     },
-    testConnection: async () => ({ mode: 'local-only' as const, ok: true }),
-    setIntervalSec: () => {},
     importMemories: async (input: { content: string }) => ({
       parsed: 1,
       written: 1,
@@ -425,47 +419,6 @@ test('POST /save：ready 时出快照；cold 时 423 拒绝写入', async (t) =>
   const blocked = await call(cold.base, '/save', { method: 'POST' })
   assert.equal(blocked.status, 423, '恢复未就绪必须 423，不能放行')
   assert.equal(blocked.body.error?.code, 'restore-blocked')
-})
-
-test('POST /save：pushed=false 时 409 而非 200（API 契约诚实）', async (t) => {
-  const h = await makeHarness(t, { saveNowPushed: false })
-  if (!h) return
-
-  const saved = await call<{ snapshotId: string; pushed: boolean; pushReason?: string }>(h.base, '/save', { method: 'POST' })
-  assert.equal(saved.status, 409, '推送失败不能返回 200，HTTP 状态码本身要诚实')
-  assert.equal(saved.body.error?.code, 'push-failed')
-  assert.equal(saved.body.data?.pushed, false)
-})
-
-test('POST /save：分叉时 409 的 data 带 baseSnapshotId（共同祖先快照可定位）', async (t) => {
-  const h = await makeHarness(t, { saveNowPushed: false, saveNowBaseSnapshotId: '20260115T030000Z-devA' })
-  if (!h) return
-
-  const saved = await call<{ pushed: boolean; baseSnapshotId?: string }>(h.base, '/save', { method: 'POST' })
-  assert.equal(saved.status, 409)
-  // 这段字段是终审 P4 第 3 件：分叉时告诉用户「从哪个快照开始两条历史分开」。
-  assert.equal(saved.body.data?.baseSnapshotId, '20260115T030000Z-devA')
-})
-
-test('POST /sync-interval：<30 秒被拒，合法值回显', async (t) => {
-  const h = await makeHarness(t)
-  if (!h) return
-
-  const bad = await call(h.base, '/sync-interval', { method: 'POST', body: { intervalSec: 10 } })
-  assert.equal(bad.status, 400)
-  assert.equal(bad.body.error?.code, 'bad-interval')
-
-  const good = await call<{ intervalSec: number }>(h.base, '/sync-interval', {
-    method: 'POST',
-    body: { intervalSec: 120 },
-  })
-  assert.equal(good.status, 200)
-  assert.equal(good.body.data?.intervalSec, 120)
-
-  // D-15：上限 86400 与 config Schema 对齐，此前 86401 也写入成功。
-  const over = await call(h.base, '/sync-interval', { method: 'POST', body: { intervalSec: 86_401 } })
-  assert.equal(over.status, 400)
-  assert.equal(over.body.error?.code, 'bad-interval')
 })
 
 test('POST /skills：非法 action 400，脏 agentId 400，合法绑定 await 后 items 含新绑定（D-16/V62-02）', async (t) => {
@@ -864,9 +817,9 @@ test('P0 鉴权：connection 返回 403 时写操作 403，放行时正常执行
   })
   if (!h) return
 
-  const denied = await call(h.base, '/sync-interval', {
+  const denied = await call(h.base, '/emotion', {
     method: 'POST',
-    body: { intervalSec: 120 },
+    body: { versionId: 'v_x', label: 'anxiety' },
   })
   assert.equal(denied.status, 403, '跨站/跨源应映射成 403')
 
@@ -875,23 +828,23 @@ test('P0 鉴权：connection 返回 403 时写操作 403，放行时正常执行
     connection: { requestRejection: () => undefined },
   })
   if (!h2) return
-  const ok = await call<{ intervalSec: number }>(h2.base, '/sync-interval', {
+  const ok = await call(h2.base, '/emotion', {
     method: 'POST',
-    body: { intervalSec: 120 },
+    body: { versionId: 'v_x', label: 'anxiety' },
   })
-  assert.equal(ok.status, 200)
-  assert.equal(ok.body.data?.intervalSec, 120)
+  assert.notEqual(ok.status, 403, 'connection 放行时写操作不该被 403')
 })
 
 test('P0 鉴权：connection 缺失时不鉴权（无 webServer 的 profile）', async (t) => {
   const h = await makeHarness(t, { connection: undefined })
   if (!h) return
 
-  const ok = await call<{ intervalSec: number }>(h.base, '/sync-interval', {
+  const ok = await call(h.base, '/emotion', {
     method: 'POST',
-    body: { intervalSec: 120 },
+    body: { versionId: 'v_x', label: 'anxiety' },
   })
-  assert.equal(ok.status, 200, 'connection 拿不到时写操作不鉴权（保持旧行为）')
+  assert.notEqual(ok.status, 401, 'connection 拿不到时写操作不鉴权（保持旧行为）')
+  assert.notEqual(ok.status, 403)
 })
 
 test('T7-1：POST /identity personaId 脏值 400（补 personaId 校验）', async (t) => {

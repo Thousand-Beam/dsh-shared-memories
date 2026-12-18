@@ -144,7 +144,7 @@ export function createPanel(shared?: ConsoleStore): { root: ReactNode; store: Co
 function Panel(): ReactNode {
   const store = useStore()
   const state = useConsole((snapshot) => snapshot)
-  const [busy, setBusy] = useState<'test' | 'save' | 'doctor' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'doctor' | null>(null)
 
   const booting =
     state.status === 'loading' ||
@@ -249,51 +249,18 @@ function Panel(): ReactNode {
     return () => window.clearInterval(timer)
   }, [state.activeAgentId, store])
 
-  const test = async (): Promise<void> => {
-    setBusy('test')
-    try {
-      const result = await api.testConnection()
-      store.toast(result.ok ? 'ok' : 'error', result.ok ? `连接正常（${result.detail}）` : `连接异常：${result.detail}`)
-    } catch (cause) {
-      store.toast('error', cause instanceof Error ? cause.message : '测试连接失败')
-    } finally {
-      setBusy(null)
-    }
-  }
-
   const saveNow = async (): Promise<void> => {
     setBusy('save')
     try {
       const snapshot = await api.saveNow()
-      // P0-③：push 分叉/失败时不能弹绿「已保存」——快照本机落地了，但没推到远端，
-      // 这台机器可能已与远端分叉。诚实提示，别让用户以为换机就能拿到这份记忆。
-      if (snapshot.pushed) {
-        store.toast('ok', '已保存并推送新快照')
-      } else {
-        store.toast('warn', `快照已本地保存，但未推送到远端：${snapshot.pushReason ?? '推送失败'}`)
-      }
+      store.toast('ok', snapshot.commit ? `已保存新快照（${shortCode(snapshot.commit, 7)}）` : '已保存新快照')
       const [snapshots, memories] = await Promise.all([
         api.snapshots(state.activeAgentId),
         api.memories({ agentId: state.activeAgentId, global: state.filters.global }),
       ])
       store.patch({ snapshots, memories })
     } catch (cause) {
-      // /save 409：pushed===false 时后端返回非 2xx，data 里带 pushed/pushReason，
-      // 前端要区分「分叉/推送失败（黄条）」与「真保存失败（红条）」。
-      const err = cause as ApiError & {
-        data?: { pushed?: boolean; pushReason?: string; baseSnapshotId?: string }
-      }
-      if (err?.data?.pushed === false) {
-        const base = err.data.baseSnapshotId
-        store.toast(
-          'warn',
-          `快照已本地保存，但未推送到远端：${err.data.pushReason ?? '推送失败'}${
-            base ? `（最近共同祖先快照：${base}）` : ''
-          }`,
-        )
-      } else {
-        store.toast('error', cause instanceof Error ? cause.message : '手动保存失败')
-      }
+      store.toast('error', cause instanceof Error ? cause.message : '手动保存失败')
     } finally {
       setBusy(null)
     }
@@ -381,7 +348,7 @@ function Panel(): ReactNode {
             {workspaceLabel(state.workspaceId)}
           </div>
           <div className='dsm-truncate' title={state.deviceId}>
-            设备 {state.deviceId === '' ? '—' : shortCode(state.deviceId, 6)}
+            本机 {state.deviceId === '' ? '—' : shortCode(state.deviceId, 6)}
           </div>
           <div>
             快照保留 {state.snapshotKeep} 个
@@ -397,15 +364,6 @@ function Panel(): ReactNode {
             <StatusDot tone={state.phase === 'ready' ? 'ok' : state.phase === 'degraded' ? 'danger' : 'warn'} />
             <span style={{ marginLeft: 6 }}>{phaseLabel(state.phase)}</span>
           </span>
-          <button
-            type='button'
-            className='dsm-btn dsm-btn--sm'
-            onClick={() => void test()}
-            disabled={busy !== null}
-            title='探测插件后端 HTTP 接口是否连通'
-          >
-            {busy === 'test' ? '测试中…' : '测试连接'}
-          </button>
           <button
             type='button'
             className='dsm-btn dsm-btn--sm dsm-btn--primary'

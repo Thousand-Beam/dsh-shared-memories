@@ -21,7 +21,7 @@
 import { homedir, hostname } from 'node:os'
 import { readdir, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { Config, isLocalOnly, type Config as SharedConfig } from './config.js'
+import { Config, type Config as SharedConfig } from './config.js'
 import { Journal } from './shared/journal.js'
 import { deriveWorkspaceId, isSafeScopeToken, type Scope } from './shared/scope.js'
 import type { SqlDriver } from './shared/types.js'
@@ -58,14 +58,12 @@ import { SnapshotEngine, SnapshotError, type SnapshotAgentState } from './host/s
 import { runDoctor } from './host/doctor.js'
 import type { SnapshotTrigger } from './host/snapshot/manifest.js'
 import { RestoreEngine } from './host/snapshot/restore.js'
-import { appendActivity, describeActivity, readActivity } from './host/snapshot/activity.js'
-import { clearGateMarker, writeGateMarker } from './host/snapshot/gate-marker.js'
 import { PoisonGuard } from './host/memory/poison.js'
 import { Importer } from './host/memory/importer.js'
 import { PitfallStore } from './host/memory/pitfall.js'
 import { Consolidator } from './host/memory/consolidate.js'
 import { registerRoutes, type ConnectionLike, type MemoriesApiDeps, type WebServerLike } from './host/http/routes.js'
-import { SessionPolicyStore, ephemeralLeaks } from './host/memory/session-policy.js'
+import { SessionPolicyStore } from './host/memory/session-policy.js'
 import { PurgeError, purgeAgent, type PurgeResult } from './host/memory/purge.js'
 import { DistillService, type Complete } from './host/distill/service.js'
 import { DistillJobs } from './host/distill/jobs.js'
@@ -279,7 +277,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
   const host = ctx as SharedHost
   const root = expandPath(config.repo.path)
   const workspaceId = deriveWorkspaceId(config.repo.workspaceRoot || process.cwd())
-  const deviceId = resolveDeviceId(config.repo.deviceId)
+  const deviceId = resolveDeviceId('')
 
   const runtime: Runtime = {
     root,
@@ -293,7 +291,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     liveAgents: new Map(),
     jobs: new DistillJobs(),
     autoTimers: new Map(),
-    intervalSec: config.sync.intervalSec,
+    intervalSec: config.snapshot.intervalSec,
   }
 
   /**
@@ -301,7 +299,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
    * 否则页面上「默认」和「当前」永远是同一个数，用户看不出自己覆盖过什么。
    */
   const settingBaseline: Record<SettingKey, SettingValue> = {
-    'sync.intervalSec': config.sync.intervalSec,
+    'snapshot.intervalSec': config.snapshot.intervalSec,
     'snapshot.keep': config.snapshot.keep,
     'memory.consolidate.intervalMinutes': config.memory.consolidate.intervalMinutes,
     'isolation.allowGlobalSearch': config.isolation.allowGlobalSearch,
@@ -316,7 +314,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     // 缺的键回落基线：用户点「恢复默认」时必须真的回到配置文件里的值，
     // 不能只是"不再覆盖"却保留着上一次写进内存的旧数。
     const resolved = resolveValues(settingBaseline, values)
-    runtime.intervalSec = resolved['sync.intervalSec'] as number
+    runtime.intervalSec = resolved['snapshot.intervalSec'] as number
     config.snapshot.keep = resolved['snapshot.keep'] as number
     config.memory.consolidate.intervalMinutes = resolved['memory.consolidate.intervalMinutes'] as number
     config.isolation.allowGlobalSearch = resolved['isolation.allowGlobalSearch'] as boolean
@@ -376,8 +374,6 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
   })
 
   let intervalTimer: ReturnType<typeof setInterval> | undefined
-  /** 无痕闸门告警的节流水位：定时快照每 5 分钟一次，不能每次都刷一条同样的日志。 */
-  let lastGateWarnAt = 0
 
   /** 关机/退出前的强制快照；多次触发由 `snapshotInFlight` 合并成一次。 */
   const snapshotNow = async (trigger: SnapshotTrigger): Promise<unknown> => {
@@ -391,40 +387,6 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     }
     // 合并判重要放在巡检之前：N 个 agent/disposed 同时收尾时，不能每个都去扫一遍全库。
     if (runtime.snapshotInFlight) return runtime.snapshotInFlight
-
-    // 无痕闸门（快照侧）：无痕会话名下出现任何记忆痕迹，说明上游闸门漏了。
-    // 真正的边界是"别推上去"——推上去就删不干净了。但**本地快照照做**：这些字节本来
-    // 就躺在本地磁盘上，多一份 commit 不扩大暴露面；而整条链路跳过会让备份永久停摆
-    //（真机事故：主会话被误标无痕后，快照停了 22 天，doctor 只报「时钟偏移 31757 分钟」）。
-    //
-    // 代价要说清楚：闸门期间产生的本地提交，会在放行后的下一次推送里一并上传。所以
-    // 命中不是"没事了"，而是一个必须尽快处理的告警——doctor 的 `ephemeral-gate`
-    // 就是为它存在的。
-    let gate: { reason: string; sessions: readonly string[] } | undefined
-    try {
-      const ghosts = runtime.policies?.ephemeralSessions(workspaceId) ?? []
-      const leaked = ghosts.length > 0 && runtime.db ? ephemeralLeaks(runtime.db, workspaceId, ghosts) : []
-      if (leaked.length > 0) gate = { reason: 'ephemeral-leak', sessions: leaked }
-    } catch (cause) {
-      // 巡检本身坏了也要留痕：静默跳过正是 22 天停摆的形态，不能换个入口再来一次。
-      gate = { reason: 'leak-check-failed', sessions: [] }
-      warn(`无痕巡检失败：${cause instanceof Error ? cause.message : String(cause)}`)
-    }
-
-    if (gate) {
-      await writeGateMarker(root, { at: Date.now(), sessions: gate.sessions, reason: gate.reason }, warn)
-      const now = Date.now()
-      if (now - lastGateWarnAt > 10 * 60_000) {
-        lastGateWarnAt = now
-        warn(
-          gate.reason === 'ephemeral-leak'
-            ? `无痕闸门命中（${gate.sessions.join(', ')}）：${trigger} 快照只落本地、不推送远端；详见 doctor 的 ephemeral-gate`
-            : `${trigger} 快照只落本地、不推送远端：无痕巡检没能完成，先按"可能有泄漏"处理`,
-        )
-      }
-    } else {
-      await clearGateMarker(root, warn)
-    }
 
     // 空闲快照额外加一道"有没有新东西"的判断：没写新记忆就不提交空快照。
     const run = (async () => {
@@ -443,15 +405,13 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         // 会把它冒成 unhandled rejection，node 直接按错误退出。
         warn(`快照前 flush journal 失败：${cause instanceof Error ? cause.message : String(cause)}`)
       }
-      const snapshot = () =>
-        runtime.snapshots!.snapshot(trigger, gate ? { push: false, pushSkipReason: 'ephemeral-gate' } : {})
+      const snapshot = () => runtime.snapshots!.snapshot(trigger)
       return (journal ? journal.withGate(snapshot) : snapshot())
         .then(async (result) => {
           runtime.lastSnapshotAt = Date.now()
           runtime.journalPrint = await journalPrint()
           host.logger?.info?.(
-            `[shared-memories] 快照完成 ${result.tag}（${result.manifest.totals.files} 个文件，` +
-              `${result.pushed ? '已推送' : `未推送：${result.pushReason ?? 'unknown'}`}）`,
+            `[shared-memories] 快照完成 ${result.tag}（${result.manifest.totals.files} 个文件）`,
           )
           return result
         })
@@ -472,54 +432,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       runtime.snapshotInFlight = undefined
     })
     const result = await runtime.snapshotInFlight
-    // D-08：manual 命中闸门仍然把清单带回 400，但**本地快照已经拍完了**——
-    // 先落盘再报错，用户不会因为一次误标无痕而丢掉这一轮备份。
-    if (gate && trigger === 'manual') {
-      const detail =
-        gate.reason === 'ephemeral-leak'
-          ? `无痕会话出现记忆痕迹（${gate.sessions.join(', ')}）；本地快照已保存、未推送远端。请先清理这些会话的记忆，或关闭其无痕状态后再保存`
-          : '无痕巡检没能完成，本地快照已保存、未推送远端；请查看 doctor 的 ephemeral-gate 后重试'
-      throw new SnapshotError('ephemeral-leak', detail)
-    }
     return result
-  }
-
-  let syncInFlight: Promise<void> | undefined
-
-  /**
-   * 运行期同步：先拉远端（fetch + pull + 增量重放），再推本地（快照）。
-   *
-   * v0.4 之前 interval 只做本地快照、从不拉远端，导致「运行期不主动 pull，同步发生
-   * 在重启」（评价三实测）。现在每个周期先拉后推，多设备在同一时间轴上前进。
-   * 拉取和快照都走 journal.withGate 串行 + 互斥：git pull 会改工作区文件，快照 capture
-   * 在读这些文件算 sha256，两者并发会算出与磁盘脱节的 manifest。
-   */
-  const syncThenSnapshot = (): Promise<void> => {
-    if (syncInFlight) return syncInFlight
-    const run = (async () => {
-      const restore = runtime.restore
-      const journal = runtime.journal
-      if (restore && journal && barrier.phase === 'ready') {
-        try {
-          const doSync = () => restore.syncFromRemote()
-          const result = await journal.withGate(doSync)
-          if (result.pulled && result.records > 0) {
-            host.logger?.info?.(
-              `[shared-memories] 运行期同步：拉取并重放 ${result.records} 条记录` +
-                (result.conflicts > 0 ? `，检测到 ${result.conflicts} 处并发写冲突` : ''),
-            )
-          }
-        } catch (cause) {
-          // 运行期同步失败不降级：本地照常工作，下个周期再试。
-          warn(`运行期同步异常（下次重试）：${cause instanceof Error ? cause.message : String(cause)}`)
-        }
-      }
-      await snapshotNow('interval')
-    })()
-    syncInFlight = run.finally(() => {
-      syncInFlight = undefined
-    })
-    return syncInFlight
   }
 
   let lastConsolidateAt = 0
@@ -553,7 +466,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
   const startIntervalTimer = (): void => {
     if (intervalTimer) return
     intervalTimer = setInterval(() => {
-      void syncThenSnapshot()
+      void snapshotNow('interval')
       maybeConsolidate()
     }, Math.max(30, runtime.intervalSec) * 1000)
     if (typeof intervalTimer === 'object' && 'unref' in intervalTimer) intervalTimer.unref()
@@ -586,7 +499,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         onWarn: warn,
       })
 
-      const git = new ExecGitRunner({ cwd: root, timeoutMs: config.sync.timeoutMs })
+      const git = new ExecGitRunner({ cwd: root, timeoutMs: config.repo.timeoutMs })
       runtime.snapshots = new SnapshotEngine({
         root,
         deviceId,
@@ -595,10 +508,6 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         keep: config.snapshot.keep,
         pinProtected: config.snapshot.pinProtected,
         maxBytes: config.snapshot.maxBytes,
-        remote: config.repo.remote,
-        branch: config.repo.branch,
-        pushOnCommit: config.sync.pushOnCommit && !isLocalOnly(config),
-        retries: config.sync.retries,
         authorName: config.repo.authorName,
         authorEmail: config.repo.authorEmail,
         onWarn: warn,
@@ -617,12 +526,6 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         journal,
         barrier,
         git,
-        remote: config.repo.remote,
-        branch: config.repo.branch,
-        pullStrategy: config.sync.pullStrategy,
-        offlinePolicy: config.restore.offlinePolicy,
-        timeoutMs: config.sync.timeoutMs,
-        retries: config.sync.retries,
         onWarn: warn,
         allowMissingSnapshot: true,
       })
@@ -708,16 +611,6 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
 
       const outcome = await runtime.restore.restoreOnBoot()
       runtime.booted = true
-      // 恢复本身也进活动日志：别的设备 pull 下来就知道「这台在什么时候恢复到了哪份快照」，
-      // 不用去翻 git 历史。写失败不影响启动（appendActivity 内部吞掉错误）。
-      void appendActivity(root, {
-        ts: Date.now(),
-        device: runtime.deviceId,
-        kind: 'restore',
-        ...(outcome.snapshotId === undefined ? {} : { snapshotId: outcome.snapshotId }),
-        ...(outcome.files === undefined ? {} : { files: outcome.files }),
-        detail: outcome.status,
-      })
       if (outcome.status === 'ready') {
         // pull 到远端 journal 后重新对齐 Lamport 时钟：open() 时对齐的是本地水位，
         // 远端记录可能带更高 lc，不对齐会让本设备新事件被 readMerged 排到远端之前。
@@ -737,7 +630,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
           warn(`噪声记忆清理失败（不影响对话）：${cause instanceof Error ? cause.message : String(cause)}`)
         }
         await refreshPrompt(runtime, config)
-        if (config.sync.enabled && config.snapshot.triggers.interval) startIntervalTimer()
+        if (config.snapshot.triggers.interval) startIntervalTimer()
       }
     } catch (error) {
       warn(`启动失败：${error instanceof Error ? error.message : String(error)}`)
@@ -760,7 +653,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         clearInterval(intervalTimer)
         intervalTimer = undefined
       }
-      if (config.sync.enabled && config.snapshot.triggers.interval) startIntervalTimer()
+      if (config.snapshot.triggers.interval) startIntervalTimer()
     }
 
     /** 读生效值 + 基线 + 哪些被覆盖过。设置页拿它渲染表单与「已覆盖」标签。 */
@@ -774,7 +667,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
       // 只比数值的话，把某键存成等于基线的值后它就变成删不掉的僵尸键，
       // 界面上连「恢复默认」都不给。
       const values = resolveValues(settingBaseline, {
-        'sync.intervalSec': runtime.intervalSec,
+        'snapshot.intervalSec': runtime.intervalSec,
         'snapshot.keep': config.snapshot.keep,
         'memory.consolidate.intervalMinutes': config.memory.consolidate.intervalMinutes,
         'isolation.allowGlobalSearch': config.isolation.allowGlobalSearch,
@@ -820,83 +713,24 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
           | {
               manifest?: { snapshotId: string }
               commit?: string
-              pushed?: boolean
-              pushReason?: string
-              pushBaseSnapshotId?: string
             }
           | undefined
         const snapshotId = result?.manifest?.snapshotId
         if (!snapshotId) {
           throw new SnapshotError('snapshot-failed', '手动保存未生成快照（manual 触发开关已关闭、恢复未就绪或引擎失败）')
         }
-        // P0-③：把推送结果冒到 API/前端。本机 commit 成功后，若 push 分叉/失败，必须诚实
-        // 暴露（pushed=false + pushReason），否则前端一直弹绿「已保存」，用户以为漫游已落地，
-        // 实际这台机器可能从此与远端永久分叉（评价 1/2 实测的"最危险的组合"）。
-        return {
-          snapshotId,
-          commit: result?.commit,
-          pushed: result?.pushed ?? false,
-          pushReason: result?.pushReason,
-          // 分叉时附上最近一次共同祖先的快照 id（终审 P4）：用户据此知道从哪个快照开始分叉。
-          pushBaseSnapshotId: result?.pushBaseSnapshotId,
-        }
+        return { snapshotId, commit: result?.commit }
       },
-      testConnection: async () => {
-        if (!config.repo.remote) {
-          return { ok: true, remote: '', latencyMs: 0, detail: '纯本地模式：未绑定远端仓库' }
-        }
-        const started = Date.now()
-        const git = new ExecGitRunner({ cwd: root, timeoutMs: config.sync.timeoutMs })
-        // 只读探针：能否读到远端分支（网络 + 仓库可达性）。
-        const probe = await git.run(['ls-remote', '--heads', 'origin', config.repo.branch])
-        const latencyMs = Date.now() - started
-        if (probe.code !== 0) {
-          return {
-            ok: false,
-            remote: config.repo.remote,
-            latencyMs,
-            detail: probe.stderr.trim() || `git ls-remote exit ${probe.code}`,
-          }
-        }
-        const hasBranch = probe.stdout.split('\n').some((line) => line.includes(`refs/heads/${config.repo.branch}`))
-        // 写探针（P0-⑧）：--dry-run push 会真正走鉴权 + 权限校验，但不改远端任何东西。
-        // 只读 ls-remote 拿不到「有没有写权限」，所以之前对「能读不能写」的远端也报
-        // 「分支权限均正常」——这里补上：push 被拒（permission denied）时如实报写权限缺失。
-        const write = await git.run(['push', '--dry-run', 'origin', config.repo.branch])
-        if (write.code !== 0) {
-          const err = write.stderr.trim()
-          if (/permission denied|authentication failed|could not read username|access denied|forbidden|not authorized|remote rejected/i.test(err)) {
-            return {
-              ok: false,
-              remote: config.repo.remote,
-              latencyMs,
-              detail: `远端可读但无写权限：${err || `git push --dry-run exit ${write.code}`}`,
-            }
-          }
-          // 非权限类失败（尚无 commit、分支分叉、首次推送）：写权限大概率没问题，只提示。
-        }
-        return {
-          ok: true,
-          remote: config.repo.remote,
-          latencyMs,
-          detail: hasBranch
-            ? '网络 / 凭据 / 读写权限均正常'
-            : `远端没有分支 ${config.repo.branch}（首次推送会创建）`,
-        }
-      },
-      setIntervalSec: applyInterval,
       readSettings,
       updateSettings,
       doctor: async () =>
         runDoctor({
           root,
           keep: config.snapshot.keep,
-          remote: config.repo.remote,
-          branch: config.repo.branch,
           authorName: config.repo.authorName,
           authorEmail: config.repo.authorEmail,
           deviceId: runtime.deviceId,
-          timeoutMs: config.sync.timeoutMs,
+          timeoutMs: config.repo.timeoutMs,
         }),
       pitfalls: () => runtime.pitfalls,
       skills: () => runtime.skills,
@@ -1283,8 +1117,8 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
     disposers.push(
     host.on('session/flush', async () => {
         await runtime.journal?.flush()
-        if (!config.sync.enabled || !config.snapshot.triggers.idle) return
-        const idleMs = Math.max(5, config.sync.idleDebounceSec) * 1000
+        if (!config.snapshot.triggers.idle) return
+        const idleMs = Math.max(5, config.snapshot.idleDebounceSec) * 1000
         if (Date.now() - runtime.lastSnapshotAt < idleMs) return
         await snapshotNow('idle')
       }),
@@ -1388,13 +1222,6 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
           guard: () => runtime.guard,
           assertWritable: (operation: string) => barrier.assertWritable(operation),
           isEphemeral: (sessionId: string) => runtime.policies?.isEphemeral(sessionId) === true,
-          activity: async (limit: number, device?: string) =>
-            (
-              await readActivity(root, {
-                limit,
-                ...(device === undefined ? {} : { device }),
-              })
-            ).map(describeActivity),
           onWarn: warn,
         },
       )

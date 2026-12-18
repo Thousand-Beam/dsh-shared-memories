@@ -125,20 +125,13 @@ export interface MemoriesApiDeps {
    * 跳过鉴权（headless 等无 webServer 的 profile 本就没有 HTTP 面）。
    */
   readonly connection?: ConnectionLike
-  /** 手动保存：走 SnapshotEngine.snapshot('manual')。pushed=false 表示本机 commit 成功但未推到远端。 */
+  /** 手动保存：走 SnapshotEngine.snapshot('manual')。 */
   saveNow(): Promise<{
     snapshotId: string
     commit?: string
-    pushed: boolean
-    pushReason?: string
-    pushBaseSnapshotId?: string
   }>
-  /** 测试连接：探测网络 / Token / 权限（不落库、不改仓库）。 */
-  testConnection(): Promise<{ ok: boolean; remote?: string; latencyMs: number; detail: string }>
   /** doctor 自检：检查 Node/Git/身份/仓库/快照/CRLF/时钟/权限，返回结构化报告。 */
   doctor?(): Promise<DoctorReport>
-  /** 改同步间隔（内存即时生效；持久化由宿主配置写回）。 */
-  setIntervalSec(seconds: number): void
   /** 读设置页的四个可改项：生效值 + 配置文件基线 + 哪些被覆盖过。 */
   readSettings?(): SettingsPayload
   /** 写设置（`null` = 恢复默认）。先落盘再改内存，失败整批拒绝。 */
@@ -550,32 +543,7 @@ async function dispatch(
       // 恢复没 ready 时不许写：否则快照会把"半恢复"的库当成真身提交上去。
       deps.barrier.assertWritable('manual-snapshot')
       const result = await deps.saveNow()
-      // P1-B/P0-③ 收尾：pushed===false 不能继续返回 200——本地快照落地了，但没推到远端，
-      // 这台机器可能已与远端分叉。HTTP 状态码本身必须诚实，别把契约留给前端去 parse body。
-      if (!result.pushed) {
-        const diverged = result.pushReason === 'diverged'
-        return sendJson(res, 409, {
-          ok: false,
-          error: {
-            code: diverged ? 'push-diverged' : 'push-failed',
-            message: diverged
-              ? '本机与远端历史分叉，快照已本地保存但未推送。真并发改出不同内容时 git pull --rebase 会停在冲突态：需手工解决快照簿记（snapshot manifest）与状态文件的冲突后 git add + git rebase --continue（其间本机新记忆滞留本地，不会丢）'
-              : `快照已本地保存，但推送失败：${result.pushReason ?? '未知原因'}`,
-          },
-          data: {
-            snapshotId: result.snapshotId,
-            pushed: false,
-            pushReason: result.pushReason,
-            // 分叉时带上「最近一次共同祖先的快照 id」：界面上告诉用户从哪个快照开始分开，
-            // 手工 rebase 时也能直接对照那一版的状态（终审 P4 建议）。
-            baseSnapshotId: result.pushBaseSnapshotId,
-          },
-        })
-      }
       return sendJson(res, 200, ok(result))
-    }
-    if (method === 'POST' && path === '/test-connection') {
-      return sendJson(res, 200, ok(await deps.testConnection()))
     }
     if (method === 'GET' && path === '/settings') {
       const read = deps.readSettings
@@ -609,22 +577,6 @@ async function dispatch(
           500,
         )
       }
-    }
-    if (method === 'POST' && path === '/sync-interval') {
-      const body = await readJson(req)
-      const seconds = num(body.intervalSec) ?? 0
-      if (seconds < 30) throw new ApiError('bad-interval', '同步间隔不能小于 30 秒')
-      // D-15：上限与 config Schema（max 86_400）对齐，此前 86401 也能写入、Schema 校验形同虚设。
-      if (seconds > 86_400) throw new ApiError('bad-interval', '同步间隔不能大于 86400 秒（24 小时）')
-      // 统一走设置通道：只改 `runtime.intervalSec` 的话，下一次 /settings POST 会用
-      // overrides 里的旧值把它拉回去（保存 A 键撤销 B 键）。这里直接写 overrides。
-      const update = deps.updateSettings
-      if (update) {
-        update({ 'sync.intervalSec': seconds })
-      } else {
-        deps.setIntervalSec(seconds)
-      }
-      return sendJson(res, 200, ok({ intervalSec: seconds }))
     }
     if (method === 'POST' && path === '/import') {
       const body = await readJson(req)

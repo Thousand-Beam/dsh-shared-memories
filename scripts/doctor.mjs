@@ -2,9 +2,9 @@
 /**
  * dsh-shared-memories — doctor 自检（scripts/doctor.mjs）
  * ---------------------------------------------------------------------------
- * 一条命令把插件环境的健康检查跑全，用于「插件坏了 / 拉取不下来了」时快速定位。
+ * 一条命令把插件环境的健康检查跑全，用于「插件坏了 / 恢复不起来了」时快速定位。
  * 检查项对应历次真机事故：git 身份缺失（快照静默失败）、快照目录堆积（拖死 agent）、
- * core.autocrlf（sha256 误判）、repo-hijack（记忆推到别人仓库）、时钟偏移（多设备排序错乱）。
+ * core.autocrlf（sha256 误判）。
  *
  * 用法：
  *   node scripts/doctor.mjs                  # 检查默认数据根 ~/.dsh/shared-memories
@@ -27,7 +27,6 @@ const flag = (name) => {
 }
 const root = expandPath(flag('root') ?? '~/.dsh/shared-memories')
 const keep = Number(flag('keep') ?? 5)
-const remote = flag('remote') ?? ''
 const JSON_OUT = argv.includes('--json')
 
 function expandPath(path) {
@@ -54,7 +53,7 @@ async function main() {
   // 动态 import 编译产物（和 self-test.mjs 一样，避免再引 TS 运行器）。
   const { runDoctor } = await import('../lib/host/doctor.js')
 
-  const report = await runDoctor({ root, keep, remote })
+  const report = await runDoctor({ root, keep })
 
   if (JSON_OUT) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)

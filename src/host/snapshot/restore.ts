@@ -3,7 +3,7 @@
  * ---------------------------------------------------------------------------
  * "开机即还原" 的读半边。顺序不能改：
  *
- *   pull（ff-only） → 校验 manifest 逐文件 sha256 → 校验 schema 版本
+ *   校验 manifest 逐文件 sha256 → 校验 schema 版本
  *   → 按事件时间回放 journal → PRAGMA integrity_check → ready
  *
  * 任何一步失败 → `degraded`（只读 + 允许重试）。**绝不静默启动**：
@@ -11,12 +11,12 @@
  */
 
 import { readdir, readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { SqlDriver } from '../../shared/types.js'
 import type { Journal, JournalRecord } from '../../shared/journal.js'
 import { readSchemaVersion, migrate, SCHEMA_VERSION } from '../storage/schema.js'
 import { RestoreBarrier, type RestorePhase } from './barrier.js'
-import { assertGitOk, backoffDelay, defaultSleep, type GitRunner, type SleepFn } from './git.js'
+import type { GitRunner } from './git.js'
 import { readManifest, snapshotIdOf } from './manifest.js'
 import { rehydratePersonaFromRepo } from '../prompt/persona-rehydrate.js'
 import { rehydrateSkillsFromRepo } from '../prompt/skill-rehydrate.js'
@@ -53,14 +53,8 @@ export interface RestoreEngineOptions {
   readonly journal: Journal
   readonly barrier: RestoreBarrier
   readonly git: GitRunner
-  readonly remote?: string
-  readonly branch?: string
-  readonly pullStrategy?: 'ff-only' | 'rebase'
-  readonly offlinePolicy?: 'degraded-readonly' | 'local-only' | 'block'
   readonly timeoutMs?: number
-  readonly retries?: number
   readonly onWarn?: (message: string) => void
-  readonly sleep?: SleepFn
   /** 校验快照哈希时是否允许"没有快照"（全新设备首次启动）。 */
   readonly allowMissingSnapshot?: boolean
 }
@@ -837,116 +831,25 @@ export class ReplayApplier {
  * 覆盖」检测出来提示用户，避免静默丢编辑。每设备只取最新一条（同设备连续写是正常追
  * 加，不算并发）。
  */
-export interface ConcurrentWrite {
-  target: string
-  kind: string
-  devices: string[]
-  windowMs: number
-}
-
-export function detectConcurrentWrites(
-  records: readonly JournalRecord[],
-  windowMs = 60_000,
-): ConcurrentWrite[] {
-  const targetKey = (record: JournalRecord): string | null => {
-    switch (record.op) {
-      case 'entity.upsert':
-      case 'entity.merge':
-      case 'version.open':
-      case 'version.close':
-      case 'version.emotion':
-      case 'memory.forget': {
-        const id = str(record.entityId)
-        return id ? `entity:${id}` : null
-      }
-      case 'persona.update':
-      case 'persona.bind': {
-        const id = str(record.agentId)
-        return id ? `agent:${id}` : null
-      }
-      case 'skill.bind':
-      case 'skill.unbind': {
-        const aid = str(record.agentId)
-        const sid = str(record.skillId)
-        return aid && sid ? `skill:${aid}:${sid}` : null
-      }
-      case 'user_profile.set': {
-        const ws = str(record.workspaceId)
-        return ws ? `workspace:${ws}` : null
-      }
-      default:
-        return null
-    }
-  }
-
-  const byTarget = new Map<string, Map<string, { at: number; device: string }>>()
-  for (const record of records) {
-    const key = targetKey(record)
-    if (!key) continue
-    const device = typeof record.device === 'string' ? record.device : 'unknown'
-    let perDevice = byTarget.get(key)
-    if (!perDevice) {
-      perDevice = new Map()
-      byTarget.set(key, perDevice)
-    }
-    const prev = perDevice.get(device)
-    if (!prev || record.at > prev.at) perDevice.set(device, { at: record.at, device })
-  }
-
-  const conflicts: ConcurrentWrite[] = []
-  for (const [target, perDevice] of byTarget) {
-    if (perDevice.size < 2) continue
-    const entries = [...perDevice.values()].sort((a, b) => a.at - b.at)
-    const first = entries[0]
-    const last = entries[entries.length - 1]
-    if (!first || !last) continue
-    const span = last.at - first.at
-    if (span <= windowMs) {
-      conflicts.push({
-        target,
-        kind: target.slice(0, target.indexOf(':')),
-        devices: entries.map((e) => e.device),
-        windowMs: span,
-      })
-    }
-  }
-  return conflicts
-}
-
 export class RestoreEngine {
   readonly #root: string
   readonly #db: SqlDriver
   readonly #journal: Journal
   readonly #barrier: RestoreBarrier
   readonly #git: GitRunner
-  readonly #remote: string
-  readonly #branch: string
-  readonly #pullStrategy: 'ff-only' | 'rebase'
-  readonly #offlinePolicy: 'degraded-readonly' | 'local-only' | 'block'
   readonly #timeoutMs: number
-  readonly #retries: number
   readonly #onWarn: (message: string) => void
-  readonly #sleep: SleepFn
   readonly #allowMissingSnapshot: boolean
 
   #lastOutcome: RestoreOutcome | undefined
-  /** 上次运行期同步的墙钟时间（并发冲突检测只看这之后的新记录，历史不重复告警）。 */
-  #lastSyncAt = 0
-
   constructor(options: RestoreEngineOptions) {
     this.#root = options.root
     this.#db = options.db
     this.#journal = options.journal
     this.#barrier = options.barrier
     this.#git = options.git
-    this.#remote = options.remote ?? ''
-    this.#branch = options.branch ?? 'main'
-    this.#pullStrategy = options.pullStrategy ?? 'ff-only'
-    this.#offlinePolicy = options.offlinePolicy ?? 'degraded-readonly'
     this.#timeoutMs = options.timeoutMs ?? 30_000
-    this.#retries = Math.max(0, options.retries ?? 3)
     this.#onWarn = options.onWarn ?? (() => {})
-    this.#sleep = options.sleep ?? defaultSleep
     this.#allowMissingSnapshot = options.allowMissingSnapshot ?? true
   }
 
@@ -961,17 +864,6 @@ export class RestoreEngine {
   async restoreOnBoot(): Promise<RestoreOutcome> {
     try {
       this.#barrier.transition('pulling')
-      if (this.#remote.trim()) {
-        try {
-          await this.#pull()
-        } catch (error) {
-          // local-only 策略：拉取失败不算故障，继续用本地数据恢复。
-          if (!(error instanceof LocalOnlyFallback)) throw error
-        }
-      } else {
-        this.#onWarn('纯本地模式：跳过 git pull，直接用本机数据恢复')
-      }
-
       this.#barrier.transition('verifying')
       const verified = await this.verifyAndReplay()
 
@@ -1078,84 +970,6 @@ export class RestoreEngine {
     return { snapshotId: verified.snapshotId, files: verified.files, records: stats.records }
   }
 
-  /**
-   * 运行期后台同步：fetch + pull 远端新数据，然后幂等全量重放进本机 SQLite。
-   *
-   * 与冷启动 restoreOnBoot 的区别：这里**不**动 barrier（已经 ready），拉取失败也不
-   * 降级只读——只是这次没同步上，下个 interval 再试。重放用全量而不是 sinceSeq 增量，
-   * 因为墓碑语义（销毁优先）要求每次重放都能看到历史墓碑，否则「销毁前的并发写」会
-   * 在增量重放里把已销毁 agent 复活（评价一/三实测的并发墓碑复活）。
-   */
-  async syncFromRemote(): Promise<{ pulled: boolean; records: number; conflicts: number }> {
-    if (!this.#remote.trim()) return { pulled: false, records: 0, conflicts: 0 }
-    try {
-      await this.#pull()
-    } catch (error) {
-      // 运行期拉取失败不降级：本地照常工作，等下个 interval 再试。
-      if (error instanceof LocalOnlyFallback) return { pulled: false, records: 0, conflicts: 0 }
-      this.#onWarn(`运行期同步拉取失败（下个周期重试）：${describe(error)}`)
-      return { pulled: false, records: 0, conflicts: 0 }
-    }
-
-    // pull 成功后重放。readMerged 的 sinceSeq 是 checkpoint 水位语义，运行期没有
-    // checkpoint，且墓碑过滤需要全量历史可见，所以这里用全量重放（幂等，O(n) 但低频）。
-    const records = await this.#journal.readMerged()
-
-    // 并发冲突检测（改造 4）：只看本次 sync 之后的新记录，历史并发不重复告警。
-    const fresh = this.#lastSyncAt > 0 ? records.filter((r) => r.at >= this.#lastSyncAt) : records
-    const conflicts = detectConcurrentWrites(fresh)
-    for (const c of conflicts) {
-      this.#onWarn(
-        `检测到多设备并发写冲突：${c.target} 被 ${c.devices.join('、')} 在 ${c.windowMs}ms 内同时修改，已按时间收敛（后写覆盖先写，请人工核对）`,
-      )
-    }
-    this.#lastSyncAt = Date.now()
-
-    const applier = new ReplayApplier(this.#db)
-    const stats = applier.apply(records)
-
-    // 人格/技能/画像/身份也回灌一遍：别的设备可能在这段时间改过它们。
-    // 回灌的时间守卫必须用"快照自己的时刻"，不能用现在：上一行刚把 journal 全量重放完，
-    // 本地行可能已经比快照新，用 now 当守卫会让旧快照把新数据打回去（守卫恒真）。
-    const snapshotAt = await this.#latestSnapshotCreatedAt()
-    const syncedPersonas = await rehydratePersonaFromRepo({
-      db: this.#db,
-      root: this.#root,
-      onWarn: this.#onWarn,
-      capturedAt: snapshotAt,
-      purgedAt: (ws, aid) => this.#purgeAt(ws, aid),
-    })
-    const syncedSkills = await rehydrateSkillsFromRepo({
-      db: this.#db,
-      root: this.#root,
-      onWarn: this.#onWarn,
-      capturedAt: snapshotAt,
-    })
-    await rehydrateUserProfilesFromRepo({
-      db: this.#db,
-      root: this.#root,
-      onWarn: this.#onWarn,
-      capturedAt: snapshotAt,
-    })
-    const syncedIdentities = await rehydratePersonaIdentitiesFromRepo({
-      db: this.#db,
-      root: this.#root,
-      onWarn: this.#onWarn,
-      capturedAt: snapshotAt,
-      purgedAt: (ws, aid) => this.#purgeAt(ws, aid),
-    })
-    const skippedSync = syncedPersonas.skipped + syncedSkills.skipped + syncedIdentities.skipped
-    if (skippedSync > 0) {
-      this.#onWarn(`回灌跳过 ${skippedSync} 行：快照早于销毁墓碑或本机更新，已保留本机数据`)
-    }
-    // 关键：pull 回远端记录后必须 realignClock 对齐 lc 水位（open() 在已加载时直接
-    // return，不会重对齐）。否则本设备接下来写的新事件 lc 低于远端，readMerged 排序时
-    // 被排到远端之前 → 跨设备乱序/复活。
-    await this.#journal.realignClock()
-
-    return { pulled: true, records: stats.records, conflicts: conflicts.length }
-  }
-
   /** 用户点"重试"：从 degraded 拨回 pulling 再跑一遍。 */
   async retry(): Promise<RestoreOutcome> {
     if (this.#barrier.phase === 'degraded') {
@@ -1167,151 +981,6 @@ export class RestoreEngine {
   }
 
   // ── 内部 ────────────────────────────────────────────────────────────────
-
-  /** fetch + pull --ff-only（失败重试，最终抛 `pull-failed` / `pull-conflict`）。 */
-  async #pull(): Promise<void> {
-    await this.#ensureClone()
-    // 必须在任何 checkout 之前钉死行尾：清单里记的是字节的 sha256，
-    // 而 Windows 的 core.autocrlf=true 会在 checkout 时把 LF 改成 CRLF，
-    // 于是"正常拉取"会被判成 snapshot-corrupt（假篡改）。发布端的引擎做同样的设置。
-    await this.#pinLineEndings()
-
-    let lastError = ''
-    for (let attempt = 0; attempt <= this.#retries; attempt++) {
-      // `--tags` 是必须的：快照文件校验读的是 `snap/<id>` 指向的 git 对象，
-      // 而只写分支 refspec 的 fetch 不会把 tag 拉下来（新设备 init+fetch 后本地
-      // 没有任何 snap tag，校验一律 snapshot-file-missing）。
-      const fetch = await this.#git.run(['fetch', '--prune', '--tags', 'origin', this.#branch], {
-        timeoutMs: this.#timeoutMs,
-      })
-      if (fetch.code !== 0) {
-        const fetchStderr = fetch.stderr.trim()
-        // 空远端 = 首次播种：fetch 空裸仓库的 main 分支会报 "couldn't find remote ref main"，
-        // 这发生在 fetch 阶段（不是 pull 阶段）。漏识别会按 pull-failed 降级只读，
-        // README 模式 B 首次启动就永久死锁（评价四 P0-2 实测复现）。
-        if (/couldn't find remote ref|unknown revision|not our ref|empty repository|does not have any commits/i.test(fetchStderr)) {
-          this.#onWarn(`远端仓库为空（${fetchStderr}），按首次播种处理：以本地数据为准，稍后 snapshot 推送`)
-          return
-        }
-        lastError = fetchStderr || `fetch exit ${fetch.code}`
-        if (attempt < this.#retries) {
-          const delay = backoffDelay(attempt)
-          this.#onWarn(`git fetch 失败（第 ${attempt + 1} 次）：${lastError}；${delay}ms 后重试`)
-          await this.#sleep(delay)
-          continue
-        }
-        throw this.#offline('pull-failed', `git fetch 最终失败：${lastError}`)
-      }
-
-      const pullArgs =
-        this.#pullStrategy === 'rebase'
-          ? ['pull', '--rebase', '--autostash', 'origin', this.#branch]
-          : ['pull', '--ff-only', 'origin', this.#branch]
-      const pull = await this.#git.run(pullArgs, { timeoutMs: this.#timeoutMs })
-      if (pull.code === 0) return
-
-      const stderr = pull.stderr.trim()
-      // 空远端 = 首次播种：远端还没有该分支，没有历史可拉。
-      // 这不是网络错误（fetch 已成功），也不是冲突——是"第一次把数据推上去之前"的常态。
-      // 若按 pull-failed 降级只读，README 模式 B 的首次启动会永久锁死。
-      if (/couldn't find remote ref|unknown revision|not our ref|empty repository|does not have any commits/i.test(stderr)) {
-        this.#onWarn(`远端仓库为空（${stderr}），按首次播种处理：以本地数据为准，稍后 snapshot 推送`)
-        return
-      }
-      if (/divergent|not possible to fast-forward|CONFLICT/i.test(stderr)) {
-        // 快进不了 = 两条时间线分叉，属于冲突而不是网络问题，重试没有意义。
-        throw new RestoreError('pull-conflict', `历史分叉，需要人工合并：${stderr}`, stderr)
-      }
-      lastError = stderr || `pull exit ${pull.code}`
-      if (attempt < this.#retries) {
-        const delay = backoffDelay(attempt)
-        this.#onWarn(`git pull 失败（第 ${attempt + 1} 次）：${lastError}；${delay}ms 后重试`)
-        await this.#sleep(delay)
-      }
-    }
-    throw this.#offline('pull-failed', `git pull 最终失败：${lastError}`)
-  }
-
-  /**
-   * 关掉文本行尾转换。
-   *
-   * 这是"假篡改"的根源：清单里每一行都是工作区字节的 sha256，而 git 在
-   * core.autocrlf=true 的机器上 checkout 时会把 LF 写成 CRLF。字节一变，
-   * 一次完全正常的冷启动就会被判成 snapshot-corrupt，然后整台机器降级只读。
-   * 宁可让仓库里都存 LF，也不能让校验结果随平台漂移。
-   */
-  async #pinLineEndings(): Promise<void> {
-    for (const [key, value] of [
-      ['core.autocrlf', 'false'],
-      ['core.eol', 'lf'],
-    ] as const) {
-      const result = await this.#git.run(['config', key, value])
-      if (result.code !== 0) this.#onWarn(`设置 ${key}=${value} 失败：${result.stderr.trim()}`)
-    }
-  }
-
-  /** 全新设备：仓库目录可能还不存在，先 init + 绑定远端 + 强制同步。 */
-  async #ensureClone(): Promise<void> {
-    const probe = await this.#git.run(['rev-parse', '--git-dir'])
-    if (probe.code !== 0) {
-      const init = await this.#git.run(['init', '-b', this.#branch])
-      assertGitOk(init, ['init'], 'git-init-failed')
-    }
-    // repo.path 可能是别的仓库的子目录（父目录的 .git 让 probe 成功），先拒嵌套，
-    // 否则 git add -A / fetch 会污染外层项目仓库（评价四 P0-3）。
-    await this.#assertNotNested()
-    const remotes = await this.#git.run(['remote'])
-    const hasOrigin = remotes.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .includes('origin')
-    if (!hasOrigin) {
-      const add = await this.#git.run(['remote', 'add', 'origin', this.#remote])
-      assertGitOk(add, ['remote', 'add', 'origin'], 'git-remote-add-failed')
-    } else {
-      // origin 已存在：先验证归属（repo.path 可能指向陌生项目仓库，其 origin 指向
-      // 项目远程），一致才允许 set-url 覆盖，防止把记忆拉进/推出别人的仓库。
-      await this.#assertRepoOwnership()
-      await this.#git.run(['remote', 'set-url', 'origin', this.#remote])
-    }
-  }
-
-  /**
-   * 防御「repo.path 是别的 Git 仓库的子目录」（评价四 P0-3）：`rev-parse --git-dir`
-   * 会返回父目录的 .git 让 probe 成功，随后的 fetch/add 会污染外层项目仓库。
-   * 尺子：work-tree 顶层必须等于数据根，Windows 大小写不敏感。
-   */
-  async #assertNotNested(): Promise<void> {
-    const toplevel = await this.#git.run(['rev-parse', '--show-toplevel'])
-    if (toplevel.code !== 0) return // 无 work tree，交给后续步骤处理。
-    const top = resolve(toplevel.stdout.trim()).toLowerCase()
-    const root = resolve(this.#root).toLowerCase()
-    if (top !== root) {
-      throw new RestoreError(
-        'repo-hijack',
-        `repo.path 嵌套在另一个 Git 仓库内（仓库根「${toplevel.stdout.trim()}」≠ 数据根「${this.#root}」），拒绝拉取`,
-        { toplevel: top, root },
-      )
-    }
-  }
-
-  /**
-   * 防御「repo.path 指向陌生 git 仓库」。restore 只走同步模式（`#pull` 仅在配置了
-   * remote 时调用），所以这里的尺子是：已存在的 origin 必须与配置的 remote 一致。
-   * 不一致 = 用户把 repo.path 配到了别人的项目目录，拒绝拉取。
-   */
-  async #assertRepoOwnership(): Promise<void> {
-    const url = await this.#git.run(['remote', 'get-url', 'origin'])
-    if (url.code !== 0) return // 无 origin，安全。
-    const existing = url.stdout.trim()
-    if (existing !== this.#remote) {
-      throw new RestoreError(
-        'repo-hijack',
-        `repo.path 指向的仓库已绑定 remote「${existing}」，与配置「${this.#remote}」不一致，拒绝拉取`,
-        { existing, configured: this.#remote },
-      )
-    }
-  }
 
   /**
    * 逐文件校验 sha256。
@@ -1515,18 +1184,7 @@ export class RestoreEngine {
     }
   }
 
-  /** 断网策略：local-only 视为可继续（用本地数据），其余一律按失败处理。 */
-  #offline(code: string, message: string): Error {
-    if (this.#offlinePolicy === 'local-only') {
-      this.#onWarn(`${message}（offlinePolicy=local-only，继续使用本地数据）`)
-      return new LocalOnlyFallback(message)
-    }
-    return new RestoreError(code, message)
-  }
 }
-
-/** local-only 策略下的"可继续"信号：restoreOnBoot 会把它当作正常通过。 */
-class LocalOnlyFallback extends Error {}
 
 function describe(error: unknown): string {
   if (error instanceof Error) return `${error.name}: ${error.message}`

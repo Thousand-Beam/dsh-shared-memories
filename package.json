@@ -1,12 +1,12 @@
 {
   "name": "dsh-shared-memories",
-  "version": "0.6.14",
-  "description": "Git-native external brain and full-state roaming engine for DeepSeek Harness — snapshot on shutdown, restore on boot.",
+  "version": "0.6.15",
+  "description": "Local Git-native long-term memory and snapshot engine for DeepSeek Harness — snapshot on shutdown, restore on boot.",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
     "memory",
-    "state-roaming",
+    "local-first",
     "temporal-tree",
     "git"
   ],

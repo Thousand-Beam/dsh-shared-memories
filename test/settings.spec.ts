@@ -54,13 +54,13 @@ test('② 往返：写进去的值读回来一致，未知键被丢弃', async (
   const root = await tempDir()
   try {
     saveOverrides(root, {
-      'sync.intervalSec': 600,
+      'snapshot.intervalSec': 600,
       'snapshot.keep': 9,
       // 故意塞一个不在白名单里的键（历史版本残留）。
       ['legacy.key' as never]: 1,
     })
     const loaded = loadOverrides(root)
-    assert.deepEqual(loaded.values, { 'sync.intervalSec': 600, 'snapshot.keep': 9 })
+    assert.deepEqual(loaded.values, { 'snapshot.intervalSec': 600, 'snapshot.keep': 9 })
 
     const raw = JSON.parse(await readFile(join(root, 'settings-overrides.json'), 'utf8')) as {
       version: number
@@ -101,19 +101,19 @@ test('④ parsePatch：null 表示恢复默认，越界抛 SettingsError', () =>
 
 test('⑥ 合并与解析：null 删键、未知名忽略、生效值回落基线', () => {
   const baseline = {
-    'sync.intervalSec': 300,
+    'snapshot.intervalSec': 300,
     'snapshot.keep': 5,
     'memory.consolidate.intervalMinutes': 60,
     'isolation.allowGlobalSearch': false,
   } as const
   const merged = mergePatch(
-    { 'snapshot.keep': 9, 'sync.intervalSec': 600 },
+    { 'snapshot.keep': 9, 'snapshot.intervalSec': 600 },
     { 'snapshot.keep': null, unknown: 42 } as never,
   )
-  assert.deepEqual(merged, { 'sync.intervalSec': 600 }, 'null 删键、未知键不进来')
+  assert.deepEqual(merged, { 'snapshot.intervalSec': 600 }, 'null 删键、未知键不进来')
   assert.deepEqual(
     resolveValues(baseline, merged),
-    { ...baseline, 'sync.intervalSec': 600 },
+    { ...baseline, 'snapshot.intervalSec': 600 },
     '缺的键回落基线',
   )
   assert.deepEqual(resolveValues(baseline, {}), { ...baseline }, '没有覆盖时就是配置文件本身')
@@ -141,7 +141,7 @@ async function startSettingsServer(root: string): Promise<{
 
   const read = (): SettingsPayload => {
     const baseline: SettingsPayload['baseline'] = {
-      'sync.intervalSec': 300,
+      'snapshot.intervalSec': 300,
       'snapshot.keep': 5,
       'memory.consolidate.intervalMinutes': 60,
       'isolation.allowGlobalSearch': false,
@@ -153,7 +153,7 @@ async function startSettingsServer(root: string): Promise<{
       // 与生产一致：按"文件里有没有这个键"判定，而不是比数值。
       overridden: Object.keys(stored) as SettingsPayload['overridden'],
       specs: [
-        { key: 'sync.intervalSec', kind: 'int', min: 30, max: 86_400, label: '间隔', hint: '' },
+        { key: 'snapshot.intervalSec', kind: 'int', min: 30, max: 86_400, label: '间隔', hint: '' },
         { key: 'snapshot.keep', kind: 'int', min: 1, max: 50, label: '保留', hint: '' },
       ],
     }

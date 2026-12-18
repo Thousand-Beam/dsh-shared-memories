@@ -18,25 +18,9 @@
       name: dsh-shared-memories
       config:
         # ── 仓库（真相源）──────────────────────────────────────────────────
-        # remote 留空 = 纯本地模式：快照只落在本机，一个字节都不出网。
-        # 想跨设备漫游再填 git 地址（SSH 或 https 均可）。
+        # 纯本地存储：快照只落在本机仓库，不连接任何远端，一个字节都不出网。
         repo:
           path: ~/.dsh/shared-memories
-          remote: ''
-          branch: main
-          # 留空则由宿主补齐；写死一个稳定值可以让同一台机器在重装后
-          # 仍然被识别成同一设备（journal 按 deviceId 分片，换 id 等于换一条时间线）。
-          deviceId: ''
-
-        # ── 同步节拍 ──────────────────────────────────────────────────────
-        sync:
-          # 定时快照间隔（秒）。UI 上可改，改完写回 sync_state。
-          intervalSec: 300
-          # 空闲防抖：交互停止 30s 才允许触发 idle 快照，避免边打字边存盘。
-          idleDebounceSec: 30
-          retries: 3
-          timeoutMs: 30000
-          pullStrategy: ff-only
 
         # ── 快照池 ────────────────────────────────────────────────────────
         snapshot:
@@ -48,6 +32,10 @@
             idle: true
             shutdown: true
             manual: true
+          # 定时快照间隔（秒）。UI 上可改。
+          intervalSec: 300
+          # 空闲防抖：交互停止 30s 才允许触发 idle 快照，避免边打字边存盘。
+          idleDebounceSec: 30
           # 单份快照上限 256 MiB，超过就拒绝写入而不是把仓库撑爆。
           maxBytes: 268435456
 
@@ -56,10 +44,6 @@
           # 恢复完成前拒绝新对话（强一致性）。关掉它等于允许在脏状态上继续写。
           blockUntilReady: true
           timeoutMs: 30000
-          # 断网时：degraded-readonly（只读，绝不静默降级为可写）
-          #        / local-only（用本地库继续，之后补拉）
-          #        / block（直接不放行）
-          offlinePolicy: degraded-readonly
 
         # ── 工作区隔离 ────────────────────────────────────────────────────
         isolation:

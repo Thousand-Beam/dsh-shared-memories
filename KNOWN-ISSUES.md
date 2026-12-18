@@ -3,18 +3,17 @@
 > 本文记录 dsh-shared-memories 在持续自测中，经过评估后**有意保留**或**已修复**的已知项。
 > 已修复的写清修复方式；保留的写清触发条件、影响面、以及为什么不修。
 
-## 1. 跨设备时钟偏移导致 purge 复活（已修复：Lamport 逻辑时钟）
+## 1. 墙钟漂移导致 purge 复活（已修复：Lamport 逻辑时钟）
 - 位置：`src/shared/journal.ts`（`JournalRecord.lc` 字段 + `readMerged()` 排序键）、`src/host/snapshot/restore.ts`（agent.purge 墓碑重放）。
-- 修复：每条 journal 记录带单调递增的 `lc`（Lamport 逻辑时钟）；`Journal.open()` 恢复本设备 seq 后遍历所有设备最后一条记录对齐最大 lc 水位；`readMerged()` 排序键改为 `(lc, at, device, seq)`，旧记录（lc 缺失）回退用 0 + 墙钟。purge 墓碑本身也带 `lc`（`appendTombstone` 在改写 journal 前先扫全 journal 最大 lc，墓碑取 max+1）；`Journal.realignClock()` 让 pull 到远端后重新对齐水位。墓碑 lc 压过所有已落盘记录，replay 时墓碑最后执行、把之前重放出的 agent 记录删掉，杜绝复活。
-- 验证：`test/journal.spec.ts`「Lamport 墓碑：跨设备墙钟漂移时墓碑仍先于复活记录」+「realignClock：pull 到远端后重新对齐 Lamport 水位」；`test/purge.spec.ts` 墓碑测试断言墓碑 lc 压过现有记录 + 新增「P0-1 回归：真实落盘墓碑（seq=1）能进重放流并删掉另一设备的记忆」端到端测试。
-- 已知边界（多设备实验性）：墓碑 `lc = 本机 purge 时 scanJournalMaxLc + 1`，它保证压过「本机 purge 时刻之前、已同步到本机的所有记录」。但压不过「**其他设备在本机 purge 之后、且尚未同步到墓碑之前继续写入**」的记录——那些记录从别的设备本地计数继续增长，合并后 lc 可能大于墓碑，replay 时排在墓碑之后把已销毁 agent 复活。彻底解法需要「删除向量时钟 / 语义合并层」或「哨兵 lc（恒排最后）」；但哨兵 lc 会与「purge 后 realignClock 让本机新写入排在墓碑之后、不被误删」的语义冲突（本机 re-bind 的新记忆 lc < MAX_SAFE_INTEGER，会被哨兵墓碑一并抹掉）。两者不可兼得，当前选择「墓碑压过已落盘 + purge 后 realignClock 保护本机新写入」，把「其他设备并发未来」标记为多设备实验性的已知边界。
+- 修复：每条 journal 记录带单调递增的 `lc`（Lamport 逻辑时钟）；`Journal.open()` 恢复 seq 后对齐最大 lc 水位；`readMerged()` 排序键为 `(lc, at, device, seq)`，旧记录（lc 缺失）回退用 0 + 墙钟。purge 墓碑本身也带 `lc`（`appendTombstone` 在改写 journal 前先扫全 journal 最大 lc，墓碑取 max+1）。墓碑 lc 压过所有已落盘记录，replay 时墓碑最后执行、把之前重放出的 agent 记录删掉，杜绝墙钟回拨导致的复活。
+- 验证：`test/journal.spec.ts`「Lamport 墓碑：墙钟漂移时墓碑仍先于复活记录」；`test/purge.spec.ts` 墓碑测试断言墓碑 lc 压过现有记录 + 「P0-1 回归：真实落盘墓碑（seq=1）能进重放流并删掉旧记忆」端到端测试。
 
 ## 2. 冷启动 journal 全量重放随规模线性变慢（评估：暂缓，需状态快照层）
 - 位置：`src/host/snapshot/restore.ts`（verifyAndReplay 全量 `readMerged()` + `ReplayApplier.apply` 重放到本机 memory.db）。
-- 背景：memory.db **不进 git 快照**（`src/host/snapshot/engine.ts` 的 `#collectFiles` 显式跳过 `.db`/`.db-wal`），只同步 journal + state + persona。因此本机 memory.db 必须靠 journal 逐条重放重建。
+- 背景：memory.db **不进 git 快照**（`src/host/snapshot/engine.ts` 的 `#collectFiles` 显式跳过 `.db`/`.db-wal`），只保存 journal + state + persona。因此本机 memory.db 必须靠 journal 逐条重放重建。
 - 触发：journal 无限 append-only 增长，冷启动重放时间线性变长。
-- 影响：当前单机 6197 行重放是毫秒级，纯本地模式为主，远未到瓶颈。
-- 不修原因：真正的 checkpoint（跳过旧事件）需要「状态快照层」——把 memory.db 的折叠状态导出成 git 可同步的格式，冷启动时「加载折叠状态 + 重放增量」。直接按 manifest 的 `journalSeq` 水位跳过 replay 有**静默丢记忆**风险：跨设备时本机 memory.db 是停机前的旧状态，跳过「快照后、本机停机前」其它设备写的事件会导致数据丢失。已保留 `readMerged({ sinceSeq })` 参数作为无害基础设施，待状态快照层落地后启用。
+- 影响：当前单机 6197 行重放是毫秒级，纯本地运行，远未到瓶颈。
+- 不修原因：真正的 checkpoint（跳过旧事件）需要「状态快照层」——把 memory.db 的折叠状态导出成 git 可存档的格式，冷启动时「加载折叠状态 + 重放增量」。直接按 manifest 的 `journalSeq` 水位跳过 replay 有**静默丢记忆**风险：本机 memory.db 是停机前的旧状态，跳过「快照之后、重放之前」写入的事件会导致数据丢失。已保留 `readMerged({ sinceSeq })` 参数作为无害基础设施，待状态快照层落地后启用。
 
 ## 3. 同毫秒、不同文本的版本会留下零长区间（评估：暂不修）
 - 位置：`src/host/memory/timetree.ts`（分支 B/C，at === valid_from 且 text 不同）。
@@ -39,8 +38,8 @@
 
 ## 7. 「彻底销毁」不重写 Git 历史（已知边界，插件不做）
 - 位置：`src/host/memory/purge.ts`（purgeAgent 全程无 git 调用）。
-- 说明：purge 删的是工作副本里的 memory.db 记录、journal、会话日志，但**不动 `.git` 里已 commit 的 blob，也不动已 push 到远端的对象**。已进入 git 快照的记忆/人格/会话，仍能被 `git log -p`、clone、或平台缓存翻出来「复活」。
-- 影响：对「AI 记忆/人格」这类敏感个人数据，这是删除不彻底；真要从仓库根除需要 `git filter-repo` + force push + 请平台清缓存，本插件不做、也做不到保证。
+- 说明：purge 删的是工作副本里的 memory.db 记录、journal、会话日志，但**不动 `.git` 里已 commit 的 blob**。已进入 git 快照的记忆/人格/会话，仍能被 `git log -p` 翻出来「复活」。
+- 影响：对「AI 记忆/人格」这类敏感个人数据，这是删除不彻底；真要从仓库根除需要 `git filter-repo` 重写历史，本插件不做、也做不到保证。
 - 处理：README 能力 13 已明确标注「不含 Git 历史」，安全边界段有完整警告。用户若要彻底根除，需在插件外自行执行历史重写。
 
 ## 8. 删除语义对宿主文件/API 深度耦合（结构性风险，已收敛但未根除）
@@ -48,10 +47,10 @@
 - 已收敛：v0.3.4 起 purge 不再删投影缓存与 workspace 记账（`dropProjectionCache`/`pruneWorkspaceRegistry` 已删，连带删除了整个 `session-artifacts.ts` 与 routes 里的 `removeSession` 路径）；`test/architecture.spec.ts` 焊死「插件代码不得写 storages/」。
 - 剩余风险：宿主仍在 rc 阶段、header 索引等内部实现未来可能变动，届时「靠删日志让索引扫不到」可能再次失效。根治需宿主提供 `deleteSession` 级 API，插件只调用不伸手。
 
-## 9. agent/disposed 关机快照 fire-and-forget（评估：暂缓，本地 commit 已同步）
+## 9. agent/disposed 关机快照 fire-and-forget（评估：暂缓，本地 commit 已落盘）
 - 位置：`src/index.ts`（agent/disposed 处理器 `void snapshotNow('shutdown')`）。
-- 说明：关机快照是 `void` 触发，事件处理器立即返回，不 await 快照完成。但 `snapshotNow` 内部先 `journal.flush()`（把队列清空落盘）再 `withGate` 内 capture+commit，本地 git commit 是同步的；`fire-and-forget` 丢的只有最后一步 `push`（网络），下次开机/定时同步会补 push。
-- 影响：关机瞬间若进程被强杀，可能少一次「关机快照」的 push，但记忆数据本身已 append 落盘、本地 commit 已完成，不丢记忆。
+- 说明：关机快照是 `void` 触发，事件处理器立即返回，不 await 快照完成。但 `snapshotNow` 内部先 `journal.flush()`（把队列清空落盘）再 `withGate` 内 capture+commit，本地 git commit 是同步的。
+- 影响：关机瞬间若进程被强杀，最多少一次「关机快照」的本地 commit 收尾；记忆数据本身已 append 落盘，不丢记忆。
 - 不修原因：宿主在 agent/disposed 后不保证给插件 await 的机会；强行阻塞事件处理器可能拖住宿主退出。已由「append 同步落盘 + 本地 commit」兜底。
 
 ## 10. 快照 sha256 校验可能误伤正常写入（评估：暂缓，需查证触发路径）

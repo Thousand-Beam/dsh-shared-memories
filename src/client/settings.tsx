@@ -258,15 +258,15 @@ export function SettingsView(): ReactNode {
       <div className='dsm-card dsm-card--flat'>
         <div className='dsm-h2'>这些不在这里改</div>
         <p className='dsm-muted' style={{ margin: '2px 0 10px' }}>
-          数据根、远端仓库、分支、设备 ID 决定「这份记忆是谁的、往哪里同步」，改错会让两台机器互相覆盖。
-          要改请直接编辑插件配置文件 dsh-shared-memories.yml，然后重启 DSH。
+          数据根决定这份记忆存在哪、备份到哪；它只在插件配置文件 dsh-shared-memories.yml 里改，
+          保存后重启 DSH 生效。
         </p>
         <div className='dsm-settings'>
           <div className='dsm-settings-row'>
             <div className='dsm-settings-text'>
-              <div className='dsm-settings-label'>数据根 / 远端 / 设备</div>
+              <div className='dsm-settings-label'>数据根</div>
               <div className='dsm-settings-hint'>
-                见面板顶部的连接状态与 doctor 报告；诊断信息在「全局总览」里。
+                当前数据目录与诊断信息见「全局总览」与 doctor 报告。
               </div>
             </div>
             <div className='dsm-settings-control'>

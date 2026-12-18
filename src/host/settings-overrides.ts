@@ -17,7 +17,7 @@ import { join } from 'node:path'
 
 /** 可覆盖的键。加键时同步改 `SPECS` 与设置页字段。 */
 export type SettingKey =
-  | 'sync.intervalSec'
+  | 'snapshot.intervalSec'
   | 'snapshot.keep'
   | 'memory.consolidate.intervalMinutes'
   | 'isolation.allowGlobalSearch'
@@ -37,7 +37,7 @@ export interface SettingSpec {
 
 export const SPECS: ReadonlyArray<SettingSpec> = [
   {
-    key: 'sync.intervalSec',
+    key: 'snapshot.intervalSec',
     kind: 'int',
     min: 30,
     max: 86_400,

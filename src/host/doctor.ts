@@ -20,7 +20,6 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { ExecGitRunner, type GitRunner } from './snapshot/git.js'
 import { readManifest } from './snapshot/manifest.js'
-import { readGateMarker } from './snapshot/gate-marker.js'
 import { FACTORY_INSCRIPTION } from '../shared/inscription.js'
 
 /** 出厂铭文基准：与 src/shared/inscription.ts 逐字一致。改铭文而不改这里，自检会报警。 */
@@ -69,9 +68,7 @@ export interface DoctorOptions {
   /** 快照保留数量，默认 5。 */
   readonly keep?: number
   /** 配置的远端地址（空 = 纯本地模式）。 */
-  readonly remote?: string
   /** 配置的目标分支（D-05：与仓库实际 HEAD 分支比对，错位时 save 会持续 409）。 */
-  readonly branch?: string
   /** 配置的 commit 署名（引擎 commit/tag 用）。 */
   readonly authorName?: string
   readonly authorEmail?: string
@@ -82,7 +79,6 @@ export interface DoctorOptions {
 }
 
 const GIT_IDENTITY_MISSING_FIX = '在 DSH 配置里补上 repo.authorName / repo.authorEmail，或 `git config --global user.name/user.email`。'
-const NTP_FIX = '多设备模式请确保各设备都开启了 NTP 时间同步，减少墙钟漂移导致的排序错乱。'
 
 /** 把一个 promise 包成「成功返回 value，失败返回 null 并记 finding」，单项检查隔离。 */
 async function attempt<T>(
@@ -151,7 +147,6 @@ async function pathExists(path: string): Promise<boolean> {
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   const root = options.root
   const keep = options.keep ?? 5
-  const deviceId = options.deviceId ?? ''
   const timeoutMs = options.timeoutMs ?? 30_000
   const findings: DoctorFinding[] = []
   const runner: GitRunner = new ExecGitRunner({ cwd: root, timeoutMs })
@@ -192,8 +187,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       (await attempt(findings, 'snapshot-scan', '快照目录扫描', async () => {
         try {
           const entries = await readdir(join(root, 'snapshots'), { withFileTypes: true })
-          const suffix = deviceId ? `-${deviceId}` : ''
-          return entries.filter((e) => e.isDirectory() && (suffix === '' || e.name.endsWith(suffix))).length
+          return entries.filter((e) => e.isDirectory()).length
         } catch {
           return 0
         }
@@ -341,74 +335,6 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     )
   }
 
-  // 5. repo-hijack 检查（remote 匹配）。
-  if (repoExists && gitAvailable) {
-    const origin = (await attempt(findings, 'repo-remote', '远端 remote', async () => {
-      const r = await runner.run(['remote', 'get-url', 'origin'])
-      return r.code === 0 ? r.stdout.trim() : ''
-    })) ?? ''
-    const configuredRemote = options.remote ?? ''
-    if (configuredRemote && origin && origin !== configuredRemote) {
-      findings.push({
-        id: 'remote',
-        severity: 'error',
-        title: 'repo.path 指向了陌生仓库',
-        detail: `配置的 remote 是 ${configuredRemote}，但 origin 实际是 ${origin}。快照会把记忆推到别人仓库。`,
-        fix: '检查 repo.path 是否指错目录，或手动修正 origin。',
-      })
-    } else if (!configuredRemote && origin) {
-      findings.push({
-        id: 'remote',
-        severity: 'warn',
-        title: '纯本地模式但仓库有 origin',
-        detail: `未配置 remote，但 origin 存在（${origin}）。若该仓库不是你自己的，快照可能外泄。`,
-        fix: '确认 repo.path 指向你自己的数据目录。',
-      })
-    } else {
-      findings.push({
-        id: 'remote',
-        severity: 'ok',
-        title: '远端配置',
-        detail: configuredRemote ? `origin = ${configuredRemote}，与配置一致。` : '纯本地模式（无 remote）。',
-      })
-    }
-  }
-
-  // 5b. 分支一致性（D-05）：仓库实际 HEAD 分支 vs 配置 branch。错位时 push 到
-  // origin/<config.branch> 永远追不上本机在 master 上的 commit，save 会持续 409
-  // push-failed，而表面看 doctor 一片全绿——这就是「静默失败」。
-  if (repoExists && gitAvailable && options.branch) {
-    const headBranch =
-      (await attempt(findings, 'branch-head', '当前分支', async () => {
-        const r = await runner.run(['symbolic-ref', '--short', 'HEAD'])
-        return r.code === 0 ? r.stdout.trim() : ''
-      })) ?? ''
-    if (headBranch === '') {
-      findings.push({
-        id: 'branch',
-        severity: 'warn',
-        title: '无法读取当前分支',
-        detail: `配置 branch=${options.branch}，但 HEAD 处于 detached（或读分支失败）。`,
-        fix: `确认数据仓库 HEAD 指向分支 ${options.branch}：\`git checkout ${options.branch}\`。`,
-      })
-    } else if (headBranch !== options.branch) {
-      findings.push({
-        id: 'branch',
-        severity: 'error',
-        title: '仓库分支与配置不匹配',
-        detail: `仓库当前分支是 ${headBranch}，但配置 branch=${options.branch}。快照会提交到 ${headBranch} 却试图推送到 origin/${options.branch}，导致保存持续 409。`,
-        fix: `\`git -C "${root}" checkout ${options.branch}\`，或把配置 branch 改成 ${headBranch}。`,
-      })
-    } else {
-      findings.push({
-        id: 'branch',
-        severity: 'ok',
-        title: '分支配置',
-        detail: `当前分支 ${headBranch} 与配置 branch 一致。`,
-      })
-    }
-  }
-
   // 6. 快照目录数量 vs keep（rotate 失效检测，5 分钟卡死教训）。
   if (repoExists) {
     if (snapshotCount > keep + 3) {
@@ -495,76 +421,6 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       title: 'journal 体积正常',
       detail: `${journalMb} MB。`,
     })
-  }
-
-  // 10. 时钟偏移（本地 vs 最新快照 createdAt，多设备 NTP 建议）。
-  if (repoExists) {
-    const latestAt = await attempt(findings, 'clock', '快照时钟', async () => {
-      try {
-        const entries = await readdir(join(root, 'snapshots'), { withFileTypes: true })
-        const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort()
-        if (dirs.length === 0) return null
-        const latest = dirs[dirs.length - 1]
-        if (latest === undefined) return null
-        const manifest = await readManifest(root, latest)
-        return manifest.createdAt
-      } catch {
-        return null
-      }
-    })
-    if (latestAt === null || latestAt === undefined) {
-      // 没有快照，跳过（首次安装）。
-    } else {
-      const driftMs = Math.abs(Date.now() - latestAt)
-      const driftMin = Math.round(driftMs / 60_000)
-      if (driftMin > 5) {
-        findings.push({
-          id: 'clock',
-          severity: 'warn',
-          title: '本地与快照时钟偏移偏大',
-          detail: `最新快照时间与本地相差 ${driftMin} 分钟。多设备模式下墙钟漂移会导致排序错乱。`,
-          fix: NTP_FIX,
-        })
-      } else {
-        findings.push({
-          id: 'clock',
-          severity: 'ok',
-          title: '时钟正常',
-          detail: `本地与最新快照相差 ${driftMin} 分钟。`,
-        })
-      }
-    }
-  }
-
-  // 11. 无痕闸门：命中的时候快照只落本地、不推远端。用户看不见这条，
-  // 备份就已经停在本地很久了（真机事故：停了 22 天，只表现为「时钟偏移 31757 分钟」）。
-  if (repoExists) {
-    const marker = await readGateMarker(root)
-    if (marker === undefined) {
-      findings.push({
-        id: 'ephemeral-gate',
-        severity: 'ok',
-        title: '快照推送未被无痕闸门拦住',
-        detail: '没有会话挡住快照推送。',
-      })
-    } else {
-      const reason =
-        marker.reason === 'leak-check-failed'
-          ? '无痕巡检本身出错，按"可能有泄漏"处理'
-          : '这些会话名下有记忆痕迹'
-      const who =
-        marker.sessions.length > 0 ? `（${marker.sessions.join(', ')}）` : ''
-      findings.push({
-        id: 'ephemeral-gate',
-        severity: 'warn',
-        title: '快照被无痕闸门拦下，未推送远端',
-        detail:
-          `自 ${new Date(marker.at).toLocaleString('zh-CN')} 起，` +
-          `${reason}${who}。本地快照仍在写，但不会推送到远端；` +
-          '闸门期间产生的本地提交会在放行后随下一次推送一并上传，所以这不是"暂时没事"。',
-        fix: '在面板里把这些会话切回普通会话，或清理它们的记忆后重新保存；闸门放行后下一次快照自动恢复推送。',
-      })
-    }
   }
 
   // 12. 数据根可写。P0-⑦：数据根还不存在（首跑未初始化）不能报「不可写」假红——
