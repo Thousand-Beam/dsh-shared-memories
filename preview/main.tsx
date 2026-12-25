@@ -85,6 +85,8 @@ const memories: Record<string, MemoryCard[]> = {
       status: 'active',
       distillStatus: 'distilled',
       validFrom: NOW - 3_600_000,
+      lastRecalledAt: NOW - 1_200_000,
+      topics: ['Git', 'Windows'],
       emotion: { label: 'pride', subject: 'lead', trigger: '抓到一个只在别人机器上复现的 bug', intensity: 0.7 },
     },
     {
@@ -100,6 +102,8 @@ const memories: Record<string, MemoryCard[]> = {
       status: 'active',
       distillStatus: 'raw',
       validFrom: NOW - 7_200_000,
+      lastRecalledAt: NOW - 3_600_000,
+      topics: ['界面交互'],
       emotion: { label: 'neutral', subject: 'user', trigger: '多次要求文案风格一致', intensity: 0.3 },
     },
     {
@@ -115,6 +119,8 @@ const memories: Record<string, MemoryCard[]> = {
       status: 'active',
       distillStatus: 'distilled',
       validFrom: NOW - 86_400_000,
+      lastRecalledAt: NOW - 7_200_000,
+      topics: ['构建编译'],
       emotion: { label: 'frustration', subject: 'lead', trigger: '12 处编译错误一起炸出来', intensity: 0.6 },
     },
     {
@@ -130,6 +136,8 @@ const memories: Record<string, MemoryCard[]> = {
       status: 'merged',
       distillStatus: 'merged',
       validFrom: NOW - 170_000_000,
+      lastRecalledAt: NOW - 86_400_000,
+      topics: [],
       emotion: null,
     },
     {
@@ -145,6 +153,8 @@ const memories: Record<string, MemoryCard[]> = {
       status: 'quarantined',
       distillStatus: 'failed',
       validFrom: NOW - 250_000_000,
+      lastRecalledAt: NOW - 172_800_000,
+      topics: ['快照同步'],
       emotion: { label: 'anxiety', subject: 'lead', trigger: '跨设备恢复一直失败', intensity: 0.8 },
     },
   ],
@@ -162,6 +172,8 @@ const memories: Record<string, MemoryCard[]> = {
       status: 'active',
       distillStatus: 'distilled',
       validFrom: NOW - 5_000_000,
+      lastRecalledAt: NOW - 2_400_000,
+      topics: ['记忆库'],
       emotion: { label: 'curiosity', subject: 'coder', trigger: '想搞清楚迁移顺序为什么敏感', intensity: 0.55 },
     },
   ],

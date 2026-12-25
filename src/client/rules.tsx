@@ -279,7 +279,7 @@ export function RulesView(): ReactNode {
         </div>
         <span className='dsm-caption'>这里管人格与底线，也管把踩坑逐级升格成硬规则</span>
 
-        <div className='dsm-split' style={{ marginTop: 12 }}>
+        <div className='dsm-split dsm-split--inject' style={{ marginTop: 14 }}>
           {/* 左：编辑 */}
           <div className='dsm-stack' style={{ gap: 12 }}>
             <div className='dsm-form-grid'>
@@ -408,70 +408,98 @@ export function RulesView(): ReactNode {
             </div>
           </div>
 
-          {/* 右：注入预览 —— 一张感性大卡（人格）+ 两张理性小卡（记忆规则） */}
-          <div className='dsm-col' style={{ gap: 8 }}>
-            <span className='dsm-caption'>即将注入给模型的系统提示片段</span>
-            <div className='dsm-prompt-slot'>
-              <div className='dsm-prompt-slot-head'>
-                <span className='dsm-prompt-slot-title'>人格提示词</span>
-                <Tag tone='accent'>感性 · 底层</Tag>
-                <span className='dsm-spacer' />
-                <span className='dsm-caption'>每个对话都会带上，不可被覆盖</span>
+          {/* 右：将注入给模型的系统提示 —— 人格原稿一张（底层），记忆规则卡片最多两张（附页） */}
+          <section className='dsm-inject' aria-label='将注入给模型的系统提示'>
+            <header className='dsm-inject-head'>
+              <span className='dsm-inject-title'>将注入给模型的系统提示</span>
+              <span className='dsm-spacer' />
+              <span className='dsm-caption'>每次对话自动生效</span>
+            </header>
+
+            <article className='dsm-sheet dsm-sheet--persona'>
+              <header className='dsm-sheet-head'>
+                <span className='dsm-sheet-title'>人格提示词</span>
+                <span className='dsm-sheet-note'>底层设定 · 不可被覆盖</span>
+              </header>
+              <div className='dsm-prompt-body'>
+                <PersonaPrompt text={renderPersonaMarkdown(persona)} />
               </div>
-              <pre className='dsm-pre dsm-scroll-y dsm-prompt-persona'>{renderPersonaMarkdown(persona)}</pre>
-            </div>
-            <div className='dsm-card-slots'>
-              {Array.from({ length: RULE_CARD_SLOTS }, (_, slot) => {
-                const card = persona.ruleCards[slot]
-                if (card === undefined) {
-                  return (
-                    <button
-                      key={slot}
-                      type='button'
-                      className='dsm-card-slot dsm-card-slot--empty'
-                      onClick={() => openCardPicker(slot)}
-                      disabled={cardSaving}
-                    >
-                      <span className='dsm-card-slot-index'>记忆规则卡片 {slot === 0 ? '①' : '②'}</span>
-                      <span className='dsm-card-slot-plus'>＋ 插入卡片</span>
-                      <span className='dsm-caption'>点一下：从记忆里挑一条，或手写一句规则</span>
-                    </button>
-                  )
-                }
-                return (
-                  <div key={slot} className='dsm-card-slot dsm-card-slot--filled'>
-                    <div className='dsm-card-slot-head'>
-                      <span className='dsm-card-slot-index'>记忆规则卡片 {slot === 0 ? '①' : '②'}</span>
-                      <Tag tone='ok' title='与人格同属底层约束；后文记忆或推测与卡片冲突时以卡片为准'>
-                        理性 · 必生效
-                      </Tag>
-                      <span className='dsm-spacer' />
-                      <button
-                        type='button'
-                        className='dsm-btn dsm-btn--ghost dsm-btn--sm'
-                        onClick={() => openCardPicker(slot)}
-                        disabled={cardSaving}
-                      >
-                        换一张
-                      </button>
-                      <button
-                        type='button'
-                        className='dsm-btn dsm-btn--ghost dsm-btn--sm'
-                        onClick={() => {
-                          void removeCard(slot)
-                        }}
-                        disabled={cardSaving}
-                      >
-                        拔出
-                      </button>
-                    </div>
-                    <div className='dsm-card-slot-text'>{card}</div>
-                  </div>
-                )
-              })}
-            </div>
-            <span className='dsm-caption'>插卡、换卡、拔卡都会立刻落库并重建提示词缓存，不用重启，也不用重开会话。</span>
-          </div>
+            </article>
+
+            <section className='dsm-inject-rules' aria-label='记忆规则卡片'>
+              <header className='dsm-rules-head'>
+                <span className='dsm-sheet-title'>记忆规则卡片</span>
+                <span className='dsm-rules-count'>
+                  {persona.ruleCards.length} / {RULE_CARD_SLOTS}
+                </span>
+                <span className='dsm-spacer' />
+                {persona.ruleCards.length > 0 && persona.ruleCards.length < RULE_CARD_SLOTS ? (
+                  <button
+                    type='button'
+                    className='dsm-add-btn'
+                    onClick={() => openCardPicker(persona.ruleCards.length)}
+                    disabled={cardSaving}
+                  >
+                    <span aria-hidden='true'>＋</span> 添加卡片
+                  </button>
+                ) : null}
+              </header>
+
+              {persona.ruleCards.length === 0 ? (
+                <button
+                  type='button'
+                  className='dsm-rules-empty'
+                  onClick={() => openCardPicker(0)}
+                  disabled={cardSaving}
+                >
+                  <span className='dsm-rules-empty-plus' aria-hidden='true'>
+                    ＋
+                  </span>
+                  <span className='dsm-rules-empty-text'>
+                    <span className='dsm-rules-empty-title'>添加一张规则卡片</span>
+                    <span className='dsm-caption'>
+                      从记忆里挑一条，或手写一句规则 · 最多 {RULE_CARD_SLOTS} 张
+                    </span>
+                  </span>
+                </button>
+              ) : (
+                <div className='dsm-rule-list'>
+                  {persona.ruleCards.map((card, slot) => (
+                    <article key={slot} className='dsm-sheet dsm-rule-card'>
+                      <div className='dsm-rule-card-body'>
+                        <span className='dsm-rule-index' aria-hidden='true'>
+                          {slot + 1}
+                        </span>
+                        <p className='dsm-rule-text'>{card}</p>
+                      </div>
+                      <footer className='dsm-rule-card-foot'>
+                        <span className='dsm-caption'>与人格一起注入 · 冲突时以本卡为准</span>
+                        <span className='dsm-spacer' />
+                        <button
+                          type='button'
+                          className='dsm-link-btn'
+                          onClick={() => openCardPicker(slot)}
+                          disabled={cardSaving}
+                        >
+                          更换
+                        </button>
+                        <button
+                          type='button'
+                          className='dsm-link-btn dsm-link-btn--subtle'
+                          onClick={() => {
+                            void removeCard(slot)
+                          }}
+                          disabled={cardSaving}
+                        >
+                          移除
+                        </button>
+                      </footer>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          </section>
         </div>
       </div>
 
@@ -805,4 +833,88 @@ function renderPersonaMarkdown(persona: PersonaDoc): string {
   lines.push(renderTraitLine(persona.traits))
   lines.push(...PERSONA_BEHAVIOUR_TONE)
   return lines.join('\n')
+}
+
+type PromptBlock =
+  | { kind: 'title'; text: string }
+  | { kind: 'lead'; text: string }
+  | { kind: 'list'; items: string[] }
+
+/**
+ * 把注入用的 Markdown 拆成可读的版式块：标题 / 导语 / 列表。
+ *
+ * 只去掉 `## `、`- `、`**` 这些 Markdown 记号，文字本身一字不改——
+ * 预览与 `host/prompt/sections.ts` 注入的内容仍是同一份字符串。
+ */
+function parsePromptDoc(text: string): PromptBlock[] {
+  const blocks: PromptBlock[] = []
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.replace(/\s+$/, '')
+    if (line.trim() === '') continue
+    if (line.startsWith('## ')) {
+      blocks.push({ kind: 'title', text: line.slice(3).trim() })
+      continue
+    }
+    if (line.startsWith('- ')) {
+      const last = blocks[blocks.length - 1]
+      if (last !== undefined && last.kind === 'list') {
+        last.items.push(line.slice(2))
+      } else {
+        blocks.push({ kind: 'list', items: [line.slice(2)] })
+      }
+      continue
+    }
+    const last = blocks[blocks.length - 1]
+    if (last !== undefined && last.kind === 'list') {
+      last.items[last.items.length - 1] += `\n${line.trim()}`
+      continue
+    }
+    if (last !== undefined && last.kind === 'lead') {
+      last.text += `\n${line.trim()}`
+      continue
+    }
+    blocks.push({ kind: 'lead', text: line.trim() })
+  }
+  return blocks
+}
+
+/** 只处理行内加粗 `**…**`，其余原样输出。 */
+function renderPromptInline(text: string): ReactNode {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
+    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={`b${index}`}>{part.slice(2, -2)}</strong>
+    }
+    return part
+  })
+}
+
+/** 人格提示词的阅读视图：与注入文本同源，只是把 Markdown 记号换成了版式。 */
+function PersonaPrompt(props: { text: string }): ReactNode {
+  return (
+    <div className='dsm-doc'>
+      {parsePromptDoc(props.text).map((block, index) => {
+        if (block.kind === 'title') {
+          return (
+            <p key={`t${index}`} className='dsm-doc-title'>
+              {block.text}
+            </p>
+          )
+        }
+        if (block.kind === 'lead') {
+          return (
+            <p key={`p${index}`} className='dsm-doc-lead'>
+              {renderPromptInline(block.text)}
+            </p>
+          )
+        }
+        return (
+          <ul key={`l${index}`} className='dsm-doc-list'>
+            {block.items.map((item, itemIndex) => (
+              <li key={itemIndex}>{renderPromptInline(item)}</li>
+            ))}
+          </ul>
+        )
+      })}
+    </div>
+  )
 }

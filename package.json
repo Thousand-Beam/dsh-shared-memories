@@ -1,6 +1,6 @@
 {
   "name": "dsh-shared-memories",
-  "version": "0.6.16",
+  "version": "0.6.17",
   "description": "Local Git-native long-term memory and snapshot engine for DeepSeek Harness — snapshot on shutdown, restore on boot.",
   "keywords": [
     "dsh-plugin",

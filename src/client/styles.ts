@@ -46,6 +46,8 @@ export const CONSOLE_CSS = `
   /* 主按钮文字色：浅色主题用白字，深色主题的品牌色变浅，得反过来用近黑字，
      否则白字压浅紫只有 2.3:1（低于 AA）。 */
   --dsm-accent-ink: #ffffff;
+  /* 「将注入给模型的系统提示」用的常规材质：比页面表面更致密一点，长文本才读得清。 */
+  --dsm-sheet: rgba(255, 255, 255, 0.86);
 
   --dsm-shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05);
   --dsm-shadow-2: 0 1px 2px rgba(16, 24, 40, 0.05), 0 14px 34px -26px rgba(16, 24, 40, 0.5);
@@ -90,6 +92,7 @@ body[data-ds-dark-theme],
   --dsm-danger: var(--dsw-alias-state-error-primary, #ff7a72);
   --dsm-idle: var(--dsw-alias-state-idle-primary, #7b8496);
   --dsm-accent-ink: #0b0e14;
+  --dsm-sheet: rgba(28, 28, 30, 0.82);
 
   --dsm-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --dsm-shadow-2: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -30px rgba(0, 0, 0, 0.9);
@@ -121,10 +124,8 @@ body[data-ds-dark-theme],
 .dsm-root *,
 .dsm-root *::before,
 .dsm-root *::after { box-sizing: border-box; }
-.dsm-root button,
-.dsm-root input,
-.dsm-root select,
-.dsm-root textarea { font: inherit; color: inherit; }
+/* :where() 让重置保持零特异性，组件自己的颜色（如 .dsm-btn--primary 的字色）才能赢。 */
+.dsm-root :where(button, input, select, textarea) { font: inherit; color: inherit; }
 .dsm-root p, .dsm-root h1, .dsm-root h2, .dsm-root h3, .dsm-root h4 { margin: 0; }
 .dsm-root ul, .dsm-root ol { margin: 0; padding: 0; list-style: none; }
 
@@ -281,7 +282,7 @@ body[data-ds-dark-theme],
 .dsm-btn--primary {
   background: var(--dsm-accent);
   border-color: transparent;
-  color: var(--dsm-accent-ink, #fff);
+  color: var(--dsw-alias-label-primary-foreground, var(--dsm-accent-ink, #fff));
 }
 .dsm-btn--primary:hover { filter: brightness(1.06); }
 .dsm-btn--ghost { background: transparent; border-color: transparent; color: var(--dsm-text-2); }
@@ -1286,7 +1287,7 @@ html[data-dsm-ephemeral='1'] body::before {
 .dsm-btn--primary {
   border-color: transparent;
   background: var(--dsm-accent);
-  color: var(--dsm-accent-ink, #fff);
+  color: var(--dsw-alias-label-primary-foreground, var(--dsm-accent-ink, #fff));
 }
 .dsm-btn--primary:hover { background: color-mix(in srgb, var(--dsm-accent) 88%, #000); border-color: transparent; }
 .dsm-btn--ghost { border-color: transparent; background: transparent; color: var(--dsm-text-2); }
@@ -1561,94 +1562,297 @@ html[data-dsm-ephemeral='1'] body::before {
   color: var(--dsm-text-2);
 }
 
-/* ── 人格提示词大槽 + 记忆规则卡片小槽 ─────────────────────────────── */
-.dsm-prompt-slot {
-  border: 1px solid var(--dsm-line);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--dsm-accent) 4%, var(--dsm-surface));
+/* ── 将注入的系统提示：人格原稿 + 记忆规则卡片 ───────────────────────
+   右侧是一张「文档」而不是一堆框：人格原稿用常规材质 + 阅读版式承载，
+   规则卡片纵向排在下面，一个加号就能添一张。 */
+.dsm-split--inject {
+  grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr);
+  gap: 28px;
+  align-items: start;
+}
+.dsm-inject {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.dsm-inject-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 2px;
+}
+.dsm-inject-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--dsm-text-2);
+}
+.dsm-sheet {
+  position: relative;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--dsm-line-strong) 42%, var(--dsm-line));
+  background: var(--dsm-sheet);
+  -webkit-backdrop-filter: blur(26px) saturate(1.6);
+  backdrop-filter: blur(26px) saturate(1.6);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 18px 40px -32px rgba(0, 0, 0, 0.4);
   overflow: hidden;
 }
-.dsm-prompt-slot-head {
+.dsm-sheet-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 10px;
+  padding: 13px 18px 11px;
   border-bottom: 1px solid var(--dsm-hairline, var(--dsm-line));
-  background: color-mix(in srgb, var(--dsm-accent) 6%, transparent);
 }
-.dsm-prompt-slot-title {
+.dsm-sheet-title {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  color: var(--dsm-text);
+  white-space: nowrap;
+}
+.dsm-sheet-note {
+  font-size: 11.5px;
+  color: var(--dsm-text-2);
+  white-space: nowrap;
+}
+.dsm-prompt-body {
+  padding: 16px 18px 18px;
+  max-height: 372px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.dsm-sheet--persona::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  height: 30px;
+  border-radius: 0 0 15px 15px;
+  background: linear-gradient(to bottom, transparent, var(--dsm-sheet) 78%);
+  pointer-events: none;
+}
+.dsm-doc {
+  font-size: 13px;
+  line-height: 1.72;
+  color: var(--dsm-text);
+  letter-spacing: 0.002em;
+}
+.dsm-doc-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--dsm-text);
+}
+.dsm-doc-lead {
+  margin: 0 0 12px;
   font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--dsm-text-2);
+}
+.dsm-doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dsm-doc-list > li {
+  position: relative;
+  margin: 0;
+  padding-left: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dsm-doc-list > li::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0.76em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dsm-text-2) 75%, transparent);
+}
+.dsm-doc strong {
   font-weight: 620;
   color: var(--dsm-text);
 }
-.dsm-prompt-persona {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 12px;
-  max-height: 360px;
-}
-.dsm-card-slots {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.dsm-card-slot {
+
+.dsm-inject-rules {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-height: 112px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px dashed color-mix(in srgb, var(--dsm-accent) 45%, var(--dsm-line-strong, var(--dsm-line)));
-  background: color-mix(in srgb, var(--dsm-accent) 4%, transparent);
-  text-align: left;
-  font: inherit;
-  color: inherit;
+  gap: 8px;
+  margin-top: 2px;
 }
-button.dsm-card-slot {
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-button.dsm-card-slot:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsm-accent) 9%, transparent);
-  border-color: var(--dsm-accent);
-}
-button.dsm-card-slot:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 24%, transparent);
-}
-.dsm-card-slot--filled {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--dsm-accent) 35%, var(--dsm-line));
-  background: color-mix(in srgb, var(--dsm-accent) 6%, var(--dsm-surface));
-  cursor: default;
-}
-.dsm-card-slot-head {
+.dsm-rules-head {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 2px;
 }
-.dsm-card-slot-index {
-  font-size: 11.5px;
-  font-weight: 600;
+.dsm-rules-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsm-text-2) 10%, transparent);
   color: var(--dsm-text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
-.dsm-card-slot-plus {
+.dsm-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsm-accent);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.dsm-add-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsm-accent) 12%, transparent);
+}
+.dsm-add-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.dsm-rules-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--dsm-line-strong) 42%, var(--dsm-line));
+  background: var(--dsm-sheet);
+  -webkit-backdrop-filter: blur(26px) saturate(1.6);
+  backdrop-filter: blur(26px) saturate(1.6);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.dsm-rules-empty:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--dsm-accent) 48%, var(--dsm-line-strong));
+  background: color-mix(in srgb, var(--dsm-accent) 5%, var(--dsm-sheet));
+}
+.dsm-rules-empty:disabled { opacity: 0.6; cursor: default; }
+.dsm-rules-empty-plus {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dsm-accent) 13%, transparent);
+  color: var(--dsm-accent);
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1;
+}
+.dsm-rules-empty-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.dsm-rules-empty-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--dsm-accent);
+  color: var(--dsm-text);
 }
-.dsm-card-slot-text {
-  font-size: 12.5px;
-  line-height: 1.55;
+.dsm-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dsm-rule-card { padding: 14px 16px 10px; }
+.dsm-rule-card-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.dsm-rule-index {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dsm-accent) 14%, transparent);
+  color: var(--dsm-accent);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.dsm-rule-text {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.68;
   color: var(--dsm-text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 150px;
-  overflow-y: auto;
+}
+.dsm-rule-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsm-hairline, var(--dsm-line));
+}
+.dsm-link-btn {
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsm-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.dsm-link-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsm-accent) 10%, transparent);
+}
+.dsm-link-btn--subtle { color: var(--dsm-text-2); }
+.dsm-link-btn--subtle:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsm-text-2) 10%, transparent);
+  color: var(--dsm-text);
+}
+.dsm-link-btn:disabled { opacity: 0.45; cursor: default; }
+.dsm-add-btn:focus-visible,
+.dsm-rules-empty:focus-visible,
+.dsm-link-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 24%, transparent);
+}
+@media (max-width: 860px) {
+  .dsm-split--inject {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsm-add-btn,
+  .dsm-rules-empty,
+  .dsm-link-btn {
+    transition: none;
+  }
 }
 .dsm-textarea {
   height: auto;
@@ -1694,16 +1898,6 @@ button.dsm-card-slot:focus-visible {
   border: 1px solid var(--dsm-line);
   border-radius: 999px;
   padding: 0 6px;
-}
-@media (max-width: 720px) {
-  .dsm-card-slots {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  button.dsm-card-slot {
-    transition: none;
-  }
 }
 `
 
