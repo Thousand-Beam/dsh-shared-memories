@@ -29,7 +29,13 @@ import { renderSkillLines } from '../../shared/skills.js'
 import { profileAddress, type UserProfile } from '../../shared/user-profile.js'
 import { resolvePersonaId } from '../memory/persona-identity.js'
 import { looksLikeSessionId } from '../../shared/persona-identity.js'
-import { PERSONA_BEHAVIOUR_TONE, renderTraitLine } from '../../shared/persona-tone.js'
+import {
+  normalizeRuleCards,
+  PERSONA_BEHAVIOUR_TONE,
+  PERSONA_FLOOR_LINE,
+  renderRuleCards,
+  renderTraitLine,
+} from '../../shared/persona-tone.js'
 import type { SqlDriver } from '../../shared/types.js'
 import type { MemoryHit } from '../memory/scoped-query.js'
 import type { PitfallStore } from '../memory/pitfall.js'
@@ -77,6 +83,8 @@ export interface PersonaSnapshot {
   readonly age?: number
   readonly traits: Readonly<Record<string, number>>
   readonly workspaceId: string
+  /** 用户亲手插入的两张「记忆规则卡片」；缺省视为没有卡片。 */
+  readonly ruleCards?: readonly string[]
 }
 
 export interface PromptSectionSpec {
@@ -121,12 +129,13 @@ export function loadPersona(db: SqlDriver, scope: Scope): PersonaSnapshot | unde
       name: string
       age: number
       traits: string
+      rule_cards?: string
       agent_id: string
       workspace_id: string
-    }>(`SELECT agent_id, workspace_id, name, age, traits FROM persona_state WHERE agent_id = ? AND workspace_id = ?`, [
-      scope.agentId,
-      scope.workspaceId,
-    ])
+    }>(
+      `SELECT agent_id, workspace_id, name, age, traits, rule_cards FROM persona_state WHERE agent_id = ? AND workspace_id = ?`,
+      [scope.agentId, scope.workspaceId],
+    )
     if (!row) return undefined
     return {
       agentId: row.agent_id,
@@ -134,6 +143,7 @@ export function loadPersona(db: SqlDriver, scope: Scope): PersonaSnapshot | unde
       name: row.name || row.agent_id,
       age: row.age,
       traits: safeTraits(row.traits),
+      ruleCards: normalizeRuleCards(row.rule_cards ?? '[]'),
     }
   } catch {
     return undefined
@@ -259,7 +269,7 @@ export function renderUserProfile(profile: UserProfile | undefined): string {
  *    不是"怎么说"的内容；不要复述数值，也不要做人设自我介绍。
  */
 export function renderPersona(persona: PersonaSnapshot | undefined, scope: Scope): string {
-  const lines: string[] = ['## 当前人格']
+  const lines: string[] = ['## 当前人格', PERSONA_FLOOR_LINE]
 
   // 名字可能还是一条会话 id（`session-xxxx`）：那是内部登记时写进去的占位，
   // 直接把 uuid 喂给模型，它会把 uuid 当自己的名字念出来。所以先洗一遍。
@@ -284,6 +294,11 @@ export function renderPersona(persona: PersonaSnapshot | undefined, scope: Scope
   }
   lines.push(renderTraitLine(persona.traits))
   lines.push(...PERSONA_BEHAVIOUR_TONE)
+  const cards = renderRuleCards(persona.ruleCards ?? [])
+  if (cards !== '') {
+    lines.push('')
+    lines.push(cards)
+  }
   return lines.join('\n')
 }
 

@@ -12,12 +12,19 @@
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
-import type { PersonaDoc, PromotionPreview, RuleItem, RuleStage } from '../shared/console-api.js'
+import type { MemoryCard, PersonaDoc, PromotionPreview, RuleItem, RuleStage } from '../shared/console-api.js'
 import { api } from './api.js'
 import { useConsole, useStore } from './state.js'
 import { stageLabel, traitLabel } from './i18n.js'
 import { agentLabel, formatDateTime, formatRelative, shortCode } from './format.js'
-import { PERSONA_BEHAVIOUR_TONE, renderTraitLine } from '../shared/persona-tone.js'
+import {
+  normalizeRuleCards,
+  PERSONA_BEHAVIOUR_TONE,
+  PERSONA_FLOOR_LINE,
+  renderTraitLine,
+  RULE_CARD_MAX_CHARS,
+  RULE_CARD_SLOTS,
+} from '../shared/persona-tone.js'
 import { CardSkeleton, EmptyState, Modal, Pill, Stat, Tag } from './ui.js'
 
 const STAGES: ReadonlyArray<RuleStage> = ['observation', 'lesson', 'pattern', 'rule']
@@ -53,6 +60,8 @@ export function RulesView(): ReactNode {
   const agentId = state.activeAgentId
 
   const [persona, setPersona] = useState<PersonaDoc | null>(null)
+  /** 已落库的人格副本：插卡/拔卡只回填卡片，避免把左边还没保存的名字/特质草稿一起写进去。 */
+  const [savedPersona, setSavedPersona] = useState<PersonaDoc | null>(null)
   const [items, setItems] = useState<RuleItem[]>([])
   const [pending, setPending] = useState<PromotionPreview[]>([])
   const [loading, setLoading] = useState(true)
@@ -60,6 +69,12 @@ export function RulesView(): ReactNode {
   const [lockOpen, setLockOpen] = useState(false)
   /** 命中字典的性格键默认显示中文；点了“改键名”才露出原始 key 的输入框。 */
   const [editingKey, setEditingKey] = useState<string | null>(null)
+  /** 记忆规则卡片编辑器：`cardSlot` 为 null 表示弹窗关着。 */
+  const [cardSlot, setCardSlot] = useState<number | null>(null)
+  const [cardDraft, setCardDraft] = useState('')
+  const [cardSaving, setCardSaving] = useState(false)
+  const [cardMemories, setCardMemories] = useState<MemoryCard[] | null>(null)
+  const [cardQuery, setCardQuery] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -69,6 +84,7 @@ export function RulesView(): ReactNode {
         const [doc, bundle] = await Promise.all([api.persona(agentId), api.rules(agentId)])
         if (cancelled) return
         setPersona(doc)
+        setSavedPersona(doc)
         setItems(bundle.items)
         setPending(bundle.pending)
       } catch (cause) {
@@ -97,9 +113,11 @@ export function RulesView(): ReactNode {
         name: persona.name,
         age: persona.age,
         traits: persona.traits,
-        ...(withBaseline ? { baselineHash: persona.baselineHash } : {}),
+        // 每次都带上原来的基线哈希：POST /persona 对缺省值按空串处理，不带会把「底线落锁」抹掉。
+        baselineHash: persona.baselineHash,
       })
       setPersona(saved)
+      setSavedPersona(saved)
       setLockOpen(false)
       store.toast('ok', withBaseline ? '人格已确认写入并落锁' : '人格已保存')
     } catch (cause) {
@@ -107,6 +125,84 @@ export function RulesView(): ReactNode {
     } finally {
       setSaving(false)
     }
+  }
+
+  /**
+   * 只保存两张「记忆规则卡片」。
+   *
+   * 用 `savedPersona` 而不是左侧草稿作为名字/特质/基线哈希的来源：插卡是人格卡右侧
+   * 的独立动作，不该顺手把用户改了一半还没点保存的名字也提交上去。
+   */
+  const saveCards = async (nextCards: string[]): Promise<boolean> => {
+    const base = savedPersona ?? persona
+    if (base === null) return false
+    setCardSaving(true)
+    try {
+      const saved = await api.savePersona({
+        agentId: base.agentId,
+        name: base.name,
+        age: base.age,
+        traits: base.traits,
+        baselineHash: base.baselineHash,
+        ruleCards: nextCards,
+      })
+      setSavedPersona(saved)
+      setPersona((current) =>
+        current === null ? current : { ...current, ruleCards: saved.ruleCards, updatedAt: saved.updatedAt },
+      )
+      store.toast(
+        'ok',
+        saved.ruleCards.length === 0
+          ? '已拔出记忆规则卡片'
+          : '记忆规则卡片已写入：之后每个对话都会带上它',
+      )
+      return true
+    } catch (cause) {
+      store.toast('error', describe(cause, '保存记忆规则卡片失败'))
+      return false
+    } finally {
+      setCardSaving(false)
+    }
+  }
+
+  const openCardPicker = (slot: number): void => {
+    if (persona === null) return
+    setCardSlot(slot)
+    setCardDraft(persona.ruleCards[slot] ?? '')
+    setCardQuery('')
+    setCardMemories(null)
+    // 拉当前人格最近的一批记忆供挑选；拉失败就只让用户手写，不挡住插卡。
+    api
+      .memories({ agentId: persona.agentId, limit: 50 })
+      .then((rows) => setCardMemories(rows))
+      .catch(() => setCardMemories([]))
+  }
+
+  const closeCardPicker = (): void => {
+    setCardSlot(null)
+    setCardDraft('')
+    setCardMemories(null)
+  }
+
+  const applyCard = async (raw: string): Promise<void> => {
+    if (cardSlot === null || persona === null) return
+    const text = raw.trim()
+    if (text === '') {
+      store.toast('error', '卡片内容不能为空：写一句规则，或者从已有记忆里挑一条')
+      return
+    }
+    if (text.length > RULE_CARD_MAX_CHARS) {
+      store.toast('error', `单张记忆规则卡片最多 ${RULE_CARD_MAX_CHARS} 字，这条太长了，精简后再插入`)
+      return
+    }
+    const next: string[] = [...persona.ruleCards]
+    next[cardSlot] = text
+    if (await saveCards(normalizeRuleCards(next))) closeCardPicker()
+  }
+
+  const removeCard = async (slot: number): Promise<void> => {
+    if (persona === null) return
+    await saveCards(persona.ruleCards.filter((_, index) => index !== slot))
   }
 
   const promote = async (item: RuleItem): Promise<void> => {
@@ -168,8 +264,6 @@ export function RulesView(): ReactNode {
       </div>
     )
   }
-
-  const confirmedItems = items.filter((item) => item.stage === 'rule' || item.confirmed)
 
   return (
     <div className='dsm-page'>
@@ -314,10 +408,69 @@ export function RulesView(): ReactNode {
             </div>
           </div>
 
-          {/* 右：注入预览 */}
-          <div className='dsm-col' style={{ gap: 6 }}>
+          {/* 右：注入预览 —— 一张感性大卡（人格）+ 两张理性小卡（记忆规则） */}
+          <div className='dsm-col' style={{ gap: 8 }}>
             <span className='dsm-caption'>即将注入给模型的系统提示片段</span>
-            <pre className='dsm-pre dsm-scroll-y'>{renderPersonaMarkdown(persona, confirmedItems)}</pre>
+            <div className='dsm-prompt-slot'>
+              <div className='dsm-prompt-slot-head'>
+                <span className='dsm-prompt-slot-title'>人格提示词</span>
+                <Tag tone='accent'>感性 · 底层</Tag>
+                <span className='dsm-spacer' />
+                <span className='dsm-caption'>每个对话都会带上，不可被覆盖</span>
+              </div>
+              <pre className='dsm-pre dsm-scroll-y dsm-prompt-persona'>{renderPersonaMarkdown(persona)}</pre>
+            </div>
+            <div className='dsm-card-slots'>
+              {Array.from({ length: RULE_CARD_SLOTS }, (_, slot) => {
+                const card = persona.ruleCards[slot]
+                if (card === undefined) {
+                  return (
+                    <button
+                      key={slot}
+                      type='button'
+                      className='dsm-card-slot dsm-card-slot--empty'
+                      onClick={() => openCardPicker(slot)}
+                      disabled={cardSaving}
+                    >
+                      <span className='dsm-card-slot-index'>记忆规则卡片 {slot === 0 ? '①' : '②'}</span>
+                      <span className='dsm-card-slot-plus'>＋ 插入卡片</span>
+                      <span className='dsm-caption'>点一下：从记忆里挑一条，或手写一句规则</span>
+                    </button>
+                  )
+                }
+                return (
+                  <div key={slot} className='dsm-card-slot dsm-card-slot--filled'>
+                    <div className='dsm-card-slot-head'>
+                      <span className='dsm-card-slot-index'>记忆规则卡片 {slot === 0 ? '①' : '②'}</span>
+                      <Tag tone='ok' title='与人格同属底层约束；后文记忆或推测与卡片冲突时以卡片为准'>
+                        理性 · 必生效
+                      </Tag>
+                      <span className='dsm-spacer' />
+                      <button
+                        type='button'
+                        className='dsm-btn dsm-btn--ghost dsm-btn--sm'
+                        onClick={() => openCardPicker(slot)}
+                        disabled={cardSaving}
+                      >
+                        换一张
+                      </button>
+                      <button
+                        type='button'
+                        className='dsm-btn dsm-btn--ghost dsm-btn--sm'
+                        onClick={() => {
+                          void removeCard(slot)
+                        }}
+                        disabled={cardSaving}
+                      >
+                        拔出
+                      </button>
+                    </div>
+                    <div className='dsm-card-slot-text'>{card}</div>
+                  </div>
+                )
+              })}
+            </div>
+            <span className='dsm-caption'>插卡、换卡、拔卡都会立刻落库并重建提示词缓存，不用重启，也不用重开会话。</span>
           </div>
         </div>
       </div>
@@ -380,6 +533,86 @@ export function RulesView(): ReactNode {
             void savePersona(true)
           }}
         />
+      ) : null}
+
+      {cardSlot !== null ? (
+        <Modal
+          title={`插入记忆规则卡片 · 卡片 ${cardSlot === 0 ? '①' : '②'}`}
+          onClose={cardSaving ? undefined : closeCardPicker}
+          actions={
+            <>
+              <button type='button' className='dsm-btn' onClick={closeCardPicker} disabled={cardSaving}>
+                取消
+              </button>
+              <button
+                type='button'
+                className='dsm-btn dsm-btn--primary'
+                disabled={cardSaving || cardDraft.trim() === ''}
+                onClick={() => {
+                  void applyCard(cardDraft)
+                }}
+              >
+                {cardSaving ? '写入中…' : '插入这张卡片'}
+              </button>
+            </>
+          }
+        >
+          <div className='dsm-stack' style={{ gap: 10 }}>
+            <span className='dsm-caption'>
+              卡片会写进这个人格的底层系统提示，在所有对话里生效，优先级高于一般记忆。最多 {RULE_CARD_SLOTS} 张，每张 {RULE_CARD_MAX_CHARS} 字以内。
+            </span>
+            <textarea
+              className='dsm-input dsm-textarea'
+              rows={5}
+              maxLength={RULE_CARD_MAX_CHARS}
+              value={cardDraft}
+              placeholder='例如：每次回答先给结论，再给理由；不确定就直接说不确定，不要含糊其辞。'
+              aria-label='记忆规则卡片内容'
+              onChange={(event) => setCardDraft(event.target.value)}
+            />
+            <span className='dsm-caption' style={{ textAlign: 'right' }}>
+              {cardDraft.trim().length} / {RULE_CARD_MAX_CHARS}
+            </span>
+            <div className='dsm-divider' />
+            <div className='dsm-row' style={{ gap: 8 }}>
+              <span className='dsm-h3'>或从已有记忆里挑一条</span>
+              <span className='dsm-spacer' />
+              <input
+                className='dsm-input dsm-input--sm'
+                style={{ maxWidth: 180 }}
+                placeholder='筛一下…'
+                value={cardQuery}
+                aria-label='筛选已有记忆'
+                onChange={(event) => setCardQuery(event.target.value)}
+              />
+            </div>
+            {cardMemories === null ? (
+              <span className='dsm-caption'>正在读取记忆…</span>
+            ) : cardMemories.length === 0 ? (
+              <span className='dsm-caption'>还没有可用记忆。先手写一条也可以。</span>
+            ) : (
+              <div className='dsm-card-pick-list'>
+                {cardMemories
+                  .filter((memory) => cardQuery.trim() === '' || memory.text.includes(cardQuery.trim()))
+                  .map((memory) => (
+                    <button
+                      key={memory.versionId}
+                      type='button'
+                      className='dsm-card-pick-item'
+                      disabled={cardSaving}
+                      title={memory.text}
+                      onClick={() => {
+                        void applyCard(memory.text)
+                      }}
+                    >
+                      <span className='dsm-card-pick-kind'>{memory.kind}</span>
+                      {memory.text.length > 220 ? `${memory.text.slice(0, 220)}…` : memory.text}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        </Modal>
       ) : null}
 
       <div className='dsm-card dsm-card--flat'>
@@ -564,27 +797,12 @@ function ConfirmPersonaDialog(props: {
  * 预览一旦比真实提示"更漂亮"，用户就会以为模型看到了他看不到的东西。
  * 这里**不出现年龄**：那个字段只存库、只随快照保存，不参与渲染。
  */
-function renderPersonaMarkdown(persona: PersonaDoc, items: RuleItem[]): string {
+function renderPersonaMarkdown(persona: PersonaDoc): string {
   const lines: string[] = []
   lines.push('## 当前人格')
-  lines.push('')
+  lines.push(PERSONA_FLOOR_LINE)
   lines.push(`- 称呼：${persona.name}`)
   lines.push(renderTraitLine(persona.traits))
   lines.push(...PERSONA_BEHAVIOUR_TONE)
-  lines.push('')
-  const patterns = items.filter((item) => item.stage === 'pattern' || item.stage === 'rule')
-  if (patterns.length > 0) {
-    lines.push('### 经验模式')
-    for (const item of patterns) {
-      lines.push(`- ${item.pattern === '' ? item.lesson : item.pattern}`)
-    }
-    lines.push('')
-  }
-  const rules = items.filter((item) => item.stage === 'rule')
-  if (rules.length > 0) {
-    lines.push('### 已确认的规则（优先级高于一般记忆）')
-    for (const item of rules) lines.push(`- ${item.rule}`)
-    lines.push('')
-  }
-  return lines.join('\n').trimEnd()
+  return lines.join('\n')
 }

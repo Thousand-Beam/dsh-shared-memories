@@ -233,6 +233,7 @@ export const api = {
     age: number
     traits: Record<string, number>
     baselineHash?: string
+    ruleCards?: string[]
   }) =>
     request<PersonaDoc>('/persona', {
       method: 'POST',

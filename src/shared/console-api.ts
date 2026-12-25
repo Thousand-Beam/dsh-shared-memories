@@ -145,6 +145,8 @@ export interface PersonaDoc {
   age: number
   traits: Record<string, number>
   baselineHash: string
+  /** 用户插入的「记忆规则卡片」（0–2 张，每张一段文本）；与人格一起注入每个对话。 */
+  ruleCards: string[]
   updatedAt: number
 }
 

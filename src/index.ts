@@ -34,6 +34,7 @@ import { mergeOrphanAgents } from './host/memory/merge-agent.js'
 import { pruneNoiseMemories } from './host/memory/prune-noise.js'
 import type { PersonaIdentity } from './shared/persona-identity.js'
 import { renderPersona, type PersonaSnapshot } from './host/prompt/sections.js'
+import { normalizeRuleCards } from './shared/persona-tone.js'
 import { readSkillBindings } from './host/memory/skill-registry.js'
 import { SkillRegistry } from './host/memory/skill-registry.js'
 import { TemporalTree } from './host/memory/timetree.js'
@@ -935,6 +936,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
         if (!db || !journal) throw new Error('记忆库尚未就绪')
         const agentId = runtime.identity?.resolve(input.agentId || 'default') ?? (input.agentId || 'default')
         const now = Date.now()
+        const ruleCards = normalizeRuleCards(input.ruleCards)
         // 先落 journal（跨设备真相），再写物化视图；即使物化写失败，下次重放也能重建。
         await journal.append({
           op: 'persona.update',
@@ -944,20 +946,29 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
           age: input.age,
           traits: JSON.stringify(input.traits),
           baselineHash: input.baselineHash,
+          ruleCards: JSON.stringify(ruleCards),
         })
         db.run(
-          `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at)
-           VALUES (?,?,?,?,?,?,?)
+          `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at, rule_cards)
+           VALUES (?,?,?,?,?,?,?,?)
            ON CONFLICT(agent_id, workspace_id) DO UPDATE SET
              name = excluded.name, age = excluded.age, traits = excluded.traits,
-             baseline_hash = excluded.baseline_hash, updated_at = excluded.updated_at`,
-          [agentId, workspaceId, input.name, input.age, JSON.stringify(input.traits), input.baselineHash, now],
+             baseline_hash = excluded.baseline_hash, updated_at = excluded.updated_at,
+             rule_cards = excluded.rule_cards`,
+          [agentId, workspaceId, input.name, input.age, JSON.stringify(input.traits), input.baselineHash, now, JSON.stringify(ruleCards)],
         )
         db.run(
           `INSERT INTO audit_log (audit_id, workspace_id, agent_id, action, detail, created_at)
            VALUES (?,?,?,?,?,?)`,
-          [`aud_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`, workspaceId, agentId, 'persona.edit', JSON.stringify(input), now],
+          [`aud_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`, workspaceId, agentId, 'persona.edit', JSON.stringify({ ...input, ruleCards }), now],
         )
+        // 立刻重建这个 agent 的提示词缓存：下一次对话就要用上新的人格/卡片，不等重启。
+        // 渲染失败不该回滚已保存的数据——缓存里的旧值会被下一次 refreshPrompt 覆盖。
+        try {
+          runtime.promptCache.set(agentId, buildPrompt(runtime, config, agentId))
+        } catch {
+          /* 让保存优先 */
+        }
         return {
           agentId,
           workspaceId,
@@ -965,6 +976,7 @@ export const apply = (ctx: unknown, config: SharedConfig): void => {
           age: input.age,
           traits: input.traits,
           baselineHash: input.baselineHash,
+          ruleCards,
           updatedAt: now,
         }
       },
@@ -1469,7 +1481,8 @@ function collectAgents(runtime: Runtime): SnapshotAgentState[] {
       age: number
       traits: string
       baseline_hash: string
-    }>(`SELECT agent_id, workspace_id, name, age, traits, baseline_hash FROM persona_state`)
+      rule_cards?: string
+    }>(`SELECT agent_id, workspace_id, name, age, traits, baseline_hash, rule_cards FROM persona_state`)
     const byAgent = new Map<string, { agentId: string; workspaceIds: string[]; persona: Record<string, unknown>; sessions: string[]; skills: SkillBinding[] }>()
     for (const row of rows) {
       const current =
@@ -1482,6 +1495,7 @@ function collectAgents(runtime: Runtime): SnapshotAgentState[] {
         traits: safeJson(row.traits),
         baselineHash: row.baseline_hash,
         workspaceId: row.workspace_id,
+        ruleCards: normalizeRuleCards(row.rule_cards ?? '[]'),
       }
       byAgent.set(row.agent_id, current)
     }
@@ -1570,8 +1584,8 @@ export function buildPrompt(runtime: Runtime, config: SharedConfig, agentId: str
     allowGlobalSearch: config.isolation.allowGlobalSearch,
   })
 
-  const personaRow = db.one<{ name: string; age: number; traits: string; baseline_hash: string }>(
-    `SELECT name, age, traits, baseline_hash FROM persona_state
+  const personaRow = db.one<{ name: string; age: number; traits: string; baseline_hash: string; rule_cards?: string }>(
+    `SELECT name, age, traits, baseline_hash, rule_cards FROM persona_state
       WHERE agent_id = ? AND workspace_id = ?`,
     [agentId, runtime.workspaceId],
   )
@@ -1582,6 +1596,7 @@ export function buildPrompt(runtime: Runtime, config: SharedConfig, agentId: str
         name: personaRow.name,
         age: personaRow.age,
         traits: safeJson(personaRow.traits) as Readonly<Record<string, number>>,
+        ruleCards: normalizeRuleCards(personaRow.rule_cards ?? '[]'),
       }
     : undefined
 

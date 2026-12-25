@@ -15,9 +15,10 @@ import type { SqlDriver } from '../../shared/types.js'
  *
  * v1 → v2：`memory_entity.last_recalled_at`（夜间整理判断"90 天没被用到"的依据）。
  * v2 → v3：`agent_skill`（技能挂载关系随 (workspace, agent) 隔离，并跟着快照漫游）。
+ * v8 → v9：`persona_state.rule_cards`（人格页右侧两张「记忆规则卡片」，JSON 字符串数组）。
  * 因为 v1 从未发布，这里用"建表时就带列 + 老库补一列"的双保险写法。
  */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /**
  * 全量 DDL。全部 `IF NOT EXISTS`，可以在任何状态下重复执行。
@@ -153,6 +154,7 @@ CREATE TABLE IF NOT EXISTS persona_state (
   age            INTEGER NOT NULL DEFAULT 10,
   traits         TEXT NOT NULL DEFAULT '{}',
   baseline_hash  TEXT NOT NULL DEFAULT '',
+  rule_cards     TEXT NOT NULL DEFAULT '[]',
   updated_at     INTEGER NOT NULL,
   PRIMARY KEY (agent_id, workspace_id)
 );
@@ -358,6 +360,15 @@ export function migrate(db: SqlDriver, target = SCHEMA_VERSION): { from: number;
       } catch {
         /* 已经有这列了 */
       }
+    }
+  }
+  if (from > 0 && from < 9) {
+    // v8 → v9：persona_state 加"记忆规则卡片"列。老库没有卡片 = 空数组，
+    // 与升级前注入的人格段完全一致。
+    try {
+      db.exec(`ALTER TABLE persona_state ADD COLUMN rule_cards TEXT NOT NULL DEFAULT '[]'`)
+    } catch {
+      /* 已经有这列了 */
     }
   }
   try {

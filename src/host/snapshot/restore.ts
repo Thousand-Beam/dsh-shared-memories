@@ -24,6 +24,7 @@ import { rehydrateUserProfilesFromRepo } from '../prompt/user-profile-rehydrate.
 import { rehydratePersonaIdentitiesFromRepo } from '../prompt/persona-identity-rehydrate.js'
 import { STAGE_ORDER, type PitfallStage } from '../memory/pitfall.js'
 import { createHash } from 'node:crypto'
+import { normalizeRuleCards } from '../../shared/persona-tone.js'
 
 /** 结构化恢复错误：`code` 直接映射成 UI 上的原因。 */
 export class RestoreError extends Error {
@@ -454,12 +455,17 @@ export class ReplayApplier {
               break
             }
             const at = num(record.at) ?? Date.now()
+            // 旧版本写的 persona.update 没有 ruleCards 字段：传 null，SQL 里用 COALESCE
+            // 保留库里已有的卡片，不能因为回放一条老事件把用户插的卡片清空。
+            const rawCards = str(record.ruleCards)
+            const ruleCards = rawCards === undefined ? null : JSON.stringify(normalizeRuleCards(rawCards))
             this.#run(
-              `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at)
-               VALUES (?,?,?,?,?,?,?)
+              `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at, rule_cards)
+               VALUES (?,?,?,?,?,?,?,COALESCE(?, '[]'))
                ON CONFLICT(agent_id, workspace_id) DO UPDATE SET
                  name = excluded.name, age = excluded.age, traits = excluded.traits,
-                 baseline_hash = excluded.baseline_hash, updated_at = excluded.updated_at`,
+                 baseline_hash = excluded.baseline_hash, updated_at = excluded.updated_at,
+                 rule_cards = COALESCE(?, persona_state.rule_cards)`,
               [
                 agentId,
                 workspaceId,
@@ -468,6 +474,8 @@ export class ReplayApplier {
                 str(record.traits) ?? '{}',
                 str(record.baselineHash) ?? '',
                 at,
+                ruleCards,
+                ruleCards,
               ],
             )
             stats.personas++

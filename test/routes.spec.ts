@@ -644,17 +644,26 @@ test('GET/POST /persona、GET /rules、未知路径 404', async (t) => {
   const persona = await call<PersonaDoc>(h.base, `/persona?agentId=${AGENT}`)
   assert.equal(persona.status, 200)
   assert.equal(persona.body.data?.name, '大肥鱼')
+  assert.deepEqual(persona.body.data?.ruleCards, [], '没有卡片的旧行应返回空数组')
 
   const saved = await call<PersonaDoc>(h.base, '/persona', {
     method: 'POST',
-    body: { agentId: AGENT, name: '小狐狸', age: 12, traits: { curiosity: 0.9 } },
+    body: {
+      agentId: AGENT,
+      name: '小狐狸',
+      age: 12,
+      traits: { curiosity: 0.9 },
+      ruleCards: ['  回答先给结论  ', '代码注释用中文'],
+    },
   })
   assert.equal(saved.status, 200)
   assert.equal(saved.body.data?.name, '小狐狸')
+  assert.deepEqual(saved.body.data?.ruleCards, ['回答先给结论', '代码注释用中文'], '卡片应修剪后落库并回传')
 
   const reloaded = await call<PersonaDoc>(h.base, `/persona?agentId=${AGENT}`)
   assert.equal(reloaded.body.data?.name, '小狐狸')
   assert.equal(reloaded.body.data?.age, 12)
+  assert.deepEqual(reloaded.body.data?.ruleCards, ['回答先给结论', '代码注释用中文'])
 
   // D-14：traits 必须是对象，数组此前被误当 {0:x,1:y} 处理、字符串被静默丢弃成 {}。
   const badTraits = await call(h.base, '/persona', {
@@ -672,6 +681,44 @@ test('GET/POST /persona、GET /rules、未知路径 404', async (t) => {
   assert.equal(patchAge.status, 200)
   assert.equal(patchAge.body.data?.name, '小狐狸', '只改 age 不能把名字抹回 agentId')
   assert.equal(patchAge.body.data?.age, 14)
+  assert.deepEqual(
+    patchAge.body.data?.ruleCards,
+    ['回答先给结论', '代码注释用中文'],
+    '不带 ruleCards 的保存不能把已有卡片抹掉',
+  )
+
+  const badCards = await call(h.base, '/persona', {
+    method: 'POST',
+    body: { agentId: AGENT, ruleCards: '不是数组' },
+  })
+  assert.equal(badCards.status, 400)
+  assert.equal(badCards.body.error?.code, 'bad-rule-cards')
+
+  const tooManyCards = await call(h.base, '/persona', {
+    method: 'POST',
+    body: { agentId: AGENT, ruleCards: ['一', '二', '三'] },
+  })
+  assert.equal(tooManyCards.status, 400)
+  assert.equal(tooManyCards.body.error?.code, 'bad-rule-cards')
+
+  const tooLongCard = await call(h.base, '/persona', {
+    method: 'POST',
+    body: { agentId: AGENT, ruleCards: ['字'.repeat(501)] },
+  })
+  assert.equal(tooLongCard.status, 400)
+  assert.equal(tooLongCard.body.error?.code, 'bad-rule-cards')
+  assert.deepEqual(
+    reloaded.body.data?.ruleCards,
+    ['回答先给结论', '代码注释用中文'],
+    '校验失败不能动库里已有卡片',
+  )
+
+  const clearedCards = await call<PersonaDoc>(h.base, '/persona', {
+    method: 'POST',
+    body: { agentId: AGENT, ruleCards: [] },
+  })
+  assert.equal(clearedCards.status, 200)
+  assert.deepEqual(clearedCards.body.data?.ruleCards, [], '拔光卡片后应回空数组')
 
   const rules = await call<RulesBundle>(h.base, `/rules?agentId=${AGENT}`)
   assert.equal(rules.status, 200)

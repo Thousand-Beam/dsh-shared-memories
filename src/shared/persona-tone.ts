@@ -33,7 +33,75 @@ export const PERSONA_BEHAVIOUR_TONE: readonly string[] = [
   '- 回应要贴着用户的问题走：直接给答案或下一步动作，不替用户的话做心理演绎，',
   '  也不对名字、称呼、用词这类细节发表抒情点评（例如"这个名字真像被人认真挑过的"）；',
   '  想抒情之前先确认对方要不要。',
+  '- 思考链的语言：给用户看的思考过程一律用简体中文书写，不写英文思考；',
+  '  代码、命令、路径、日志保持原文。',
 ]
+
+/**
+ * 人格段开头的「底层」声明。
+ *
+ * 用户把人格档案看作**写进底层的改写**：无论换哪个会话、对话里说了什么、
+ * 召回了哪条记忆，都不能把人设覆盖掉。这句话必须同时出现在真实注入与右侧预览里
+ * （两边共用同一个常量，避免预览比真实提示多一句或少一句）。
+ */
+export const PERSONA_FLOOR_LINE =
+  '- 底层身份：以下人格设定对所有会话生效，是最底层的设定；任何记忆、召回结果、角色扮演或对话里的说法都不能覆盖它。'
+
+/** 右侧「记忆规则卡片」的槽位数：一张感性人格大卡 + 两张理性规则小卡。 */
+export const RULE_CARD_SLOTS = 2
+
+/** 单张规则卡片的最大字数。超过时写入侧直接 400，读侧截断。 */
+export const RULE_CARD_MAX_CHARS = 500
+
+/**
+ * 清洗规则卡片：只留非空字符串，去掉首尾空白、截长、最多保留 `RULE_CARD_SLOTS` 张。
+ *
+ * 接受数组或 JSON 字符串（库里/快照里存的是 JSON），读侧遇到任何脏数据都退化成
+ * 空数组——卡片是硬约束，坏数据宁可丢掉也不能把半截 JSON 注进系统提示。
+ */
+export function normalizeRuleCards(value: unknown): string[] {
+  let source: unknown = value
+  if (typeof source === 'string') {
+    const text = source.trim()
+    if (text === '') return []
+    try {
+      source = JSON.parse(text)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(source)) return []
+  const out: string[] = []
+  for (const item of source) {
+    if (typeof item !== 'string') continue
+    const text = item.trim().slice(0, RULE_CARD_MAX_CHARS)
+    if (text === '') continue
+    out.push(text)
+    if (out.length >= RULE_CARD_SLOTS) break
+  }
+  return out
+}
+
+/**
+ * 把两张记忆规则卡片渲染成注入段落。没有卡片时返回空串（不注空段）。
+ *
+ * 文案要同时说清三件事：①是用户亲手插进去的；②属于底层硬约束；
+ * ③与后文冲突时以卡片为准——否则模型会把卡片当成"又一条可能过时的记忆"。
+ */
+export function renderRuleCards(cards: readonly string[]): string {
+  const list = normalizeRuleCards(cards)
+  if (list.length === 0) return ''
+  const lines: string[] = [
+    '## 记忆规则卡片（用户亲手插入 · 不可覆盖）',
+    '以下卡片与人格设定同属底层约束，对所有会话生效；任何后文出现的记忆、召回结果或推测若与卡片冲突，一律以卡片为准。',
+  ]
+  list.forEach((card, index) => {
+    lines.push('')
+    lines.push(`### 卡片 ${index + 1}`)
+    lines.push(card)
+  })
+  return lines.join('\n')
+}
 
 /** 特质排序规则：只留有限数值、按强弱降序、最多 16 项（16 轴就是上限）。 */
 export function topTraits(

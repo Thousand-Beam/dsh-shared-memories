@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-shared-memories — 人格回灌（persona rehydrate）
  * ---------------------------------------------------------------------------
  * 冷启动恢复的"多智能体"那一半。
@@ -20,6 +20,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SqlDriver } from '../../shared/types.js'
 import { mergeByKey, readStateFiles } from './state-read.js'
+import { normalizeRuleCards } from '../../shared/persona-tone.js'
 
 /** agents.json 里单个 agent 的指针（与 SnapshotEngine 写出的格式一一对应）。 */
 export interface AgentPointerEntry {
@@ -111,20 +112,25 @@ export async function rehydratePersonaFromRepo(options: {
       const age = num(persona?.age) ?? 10
       const traits = isRecord(persona?.traits) ? JSON.stringify(persona.traits) : '{}'
       const baselineHash = str(persona?.baselineHash) ?? ''
+      // 快照里的 persona 文件：旧快照没有 ruleCards 字段 → 传 null，SQL 用 COALESCE
+      // 保留本机已有的卡片，不让旧快照把卡片抹掉。
+      const rawCards = persona?.ruleCards
+      const ruleCards = rawCards === undefined ? null : JSON.stringify(normalizeRuleCards(rawCards))
       try {
         // 不用 INSERT OR REPLACE：本机已有的人格可能比快照里的更新（用户本轮改过），
         // 以 updated_at 较新者为准，避免开机被旧快照覆盖。
         options.db.run(
-          `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at)
-           VALUES (?,?,?,?,?,?,?)
+          `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at, rule_cards)
+           VALUES (?,?,?,?,?,?,?,COALESCE(?, '[]'))
            ON CONFLICT(agent_id, workspace_id) DO UPDATE SET
              name = excluded.name,
              age = excluded.age,
              traits = excluded.traits,
              baseline_hash = excluded.baseline_hash,
-             updated_at = MAX(persona_state.updated_at, excluded.updated_at)
+             updated_at = MAX(persona_state.updated_at, excluded.updated_at),
+             rule_cards = COALESCE(?, persona_state.rule_cards)
            WHERE excluded.updated_at >= persona_state.updated_at`,
-          [agentId, workspaceId, name, age, traits, baselineHash, num(persona?.updatedAt) ?? fallbackAt],
+          [agentId, workspaceId, name, age, traits, baselineHash, num(persona?.updatedAt) ?? fallbackAt, ruleCards, ruleCards],
         )
         personas++
       } catch (error) {

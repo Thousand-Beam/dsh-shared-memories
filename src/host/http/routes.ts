@@ -41,6 +41,7 @@ import { toPolicyDto } from '../../shared/session-policy.js'
 import { ARCHIVE_MODES, isArchiveMode, normalizePolicyInput } from '../../shared/session-policy.js'
 import { profileAddress, type UserProfile } from '../../shared/user-profile.js'
 import { topicsOf } from '../../shared/topics.js'
+import { normalizeRuleCards, RULE_CARD_MAX_CHARS, RULE_CARD_SLOTS } from '../../shared/persona-tone.js'
 // 值导入：错误映射要靠 instanceof。域错误一旦漏成 500，前端就分不清
 // "你参数错了"和"插件炸了"——这两种情况在 UI 上必须长得不一样。
 import { RestoreBlockedError, RestoreStateError } from '../snapshot/barrier.js'
@@ -182,6 +183,7 @@ export interface MemoriesApiDeps {
     age: number
     traits: Record<string, number>
     baselineHash: string
+    ruleCards: string[]
   }): Promise<PersonaDoc>
   /** 踩坑库（四段式观察 → 规则），「规则与人格」视图的升格入口。 */
   pitfalls?(): PitfallStore | undefined
@@ -1338,6 +1340,7 @@ function readPersona(deps: MemoriesApiDeps, url: URL): PersonaDoc {
     age: 10,
     traits: {},
     baselineHash: '',
+    ruleCards: [],
     updatedAt: 0,
   }
   if (!db) return empty
@@ -1346,9 +1349,10 @@ function readPersona(deps: MemoriesApiDeps, url: URL): PersonaDoc {
     age: number
     traits: string
     baseline_hash: string
+    rule_cards?: string
     updated_at: number
   }>(
-    `SELECT name, age, traits, baseline_hash, updated_at FROM persona_state
+    `SELECT name, age, traits, baseline_hash, rule_cards, updated_at FROM persona_state
       WHERE agent_id = ? AND workspace_id = ?`,
     [agentId, deps.workspaceId],
   )
@@ -1367,6 +1371,7 @@ function readPersona(deps: MemoriesApiDeps, url: URL): PersonaDoc {
     age: row.age,
     traits: parseTraits(row.traits),
     baselineHash: row.baseline_hash,
+    ruleCards: parseRuleCardsColumn(row.rule_cards),
     updatedAt: row.updated_at,
   }
 }
@@ -1414,22 +1419,26 @@ async function writePersona(deps: MemoriesApiDeps, body: Record<string, unknown>
     traits[key.slice(0, 32)] = Math.min(1, Math.max(0, value))
   }
   const baselineHash = str(body.baselineHash) ?? ''
+  // 记忆规则卡片：没传就保留库里已有的（与 name 的缺省语义一致）；传了就整组替换，
+  // 数量/单条长度越界直接 400——卡片是注入系统提示的硬约束，坏数据不落库也不装成功。
+  const ruleCards = parseRuleCardsInput(body.ruleCards, readExistingRuleCards(db, agentId, deps.workspaceId))
 
   // v0.4：人格内容走 journal（persona.update），跨设备按 lc 因果排序收敛，消除旧实现
   // 直接写 persona_state 的 Last-Write-Wins（评价三实测并发改人格丢更新）。老宿主没有
   // setPersona 注入时退回下面的同步写，行为与 v0.3.8 完全一致。
   if (deps.setPersona) {
-    return deps.setPersona({ agentId, name, age, traits, baselineHash })
+    return deps.setPersona({ agentId, name, age, traits, baselineHash, ruleCards })
   }
 
   const now = Date.now()
   db.run(
-    `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at)
-     VALUES (?,?,?,?,?,?,?)
+    `INSERT INTO persona_state (agent_id, workspace_id, name, age, traits, baseline_hash, updated_at, rule_cards)
+     VALUES (?,?,?,?,?,?,?,?)
      ON CONFLICT(agent_id, workspace_id) DO UPDATE SET
        name = excluded.name, age = excluded.age, traits = excluded.traits,
-       baseline_hash = excluded.baseline_hash, updated_at = excluded.updated_at`,
-    [agentId, deps.workspaceId, name, age, JSON.stringify(traits), baselineHash, now],
+       baseline_hash = excluded.baseline_hash, updated_at = excluded.updated_at,
+       rule_cards = excluded.rule_cards`,
+    [agentId, deps.workspaceId, name, age, JSON.stringify(traits), baselineHash, now, JSON.stringify(ruleCards)],
   )
   db.run(
     `INSERT INTO audit_log (audit_id, workspace_id, agent_id, action, detail, created_at)
@@ -1439,11 +1448,62 @@ async function writePersona(deps: MemoriesApiDeps, body: Record<string, unknown>
       deps.workspaceId,
       agentId,
       'persona.edit',
-      JSON.stringify({ name, age, traits, baselineHash }),
+      JSON.stringify({ name, age, traits, baselineHash, ruleCards }),
       now,
     ],
   )
-  return { agentId, workspaceId: deps.workspaceId, name, age, traits, baselineHash, updatedAt: now }
+  return { agentId, workspaceId: deps.workspaceId, name, age, traits, baselineHash, ruleCards, updatedAt: now }
+}
+
+type Db = NonNullable<ReturnType<MemoriesApiDeps['db']>>
+
+/** 读库里已存的规则卡片（坏 JSON / 旧库没有该列时一律当空数组）。 */
+function readExistingRuleCards(db: Db, agentId: string, workspaceId: string): string[] {
+  try {
+    const row = db.one<{ rule_cards?: string }>(
+      `SELECT rule_cards FROM persona_state WHERE agent_id = ? AND workspace_id = ?`,
+      [agentId, workspaceId],
+    )
+    return parseRuleCardsColumn(row?.rule_cards)
+  } catch {
+    return []
+  }
+}
+
+function parseRuleCardsColumn(raw: unknown): string[] {
+  if (typeof raw !== 'string' || raw.trim() === '') return []
+  try {
+    return normalizeRuleCards(JSON.parse(raw))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 解析 POST /persona 里的 ruleCards。
+ *
+ * 缺省（undefined / null）沿用 `fallback`；出现时必须是字符串数组：
+ * 忽略空白项、去首尾空白，超过槽位数或单条超长直接 400。
+ */
+function parseRuleCardsInput(value: unknown, fallback: string[]): string[] {
+  if (value === undefined || value === null) return normalizeRuleCards(fallback)
+  if (!Array.isArray(value)) {
+    throw new ApiError('bad-rule-cards', `ruleCards 必须是字符串数组，最多 ${RULE_CARD_SLOTS} 张`, 400)
+  }
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') throw new ApiError('bad-rule-cards', '每张记忆规则卡片必须是文本', 400)
+    const text = item.trim()
+    if (text === '') continue
+    if (text.length > RULE_CARD_MAX_CHARS) {
+      throw new ApiError('bad-rule-cards', `单张记忆规则卡片最多 ${RULE_CARD_MAX_CHARS} 字`, 400)
+    }
+    out.push(text)
+  }
+  if (out.length > RULE_CARD_SLOTS) {
+    throw new ApiError('bad-rule-cards', `最多只能插入 ${RULE_CARD_SLOTS} 张记忆规则卡片`, 400)
+  }
+  return out
 }
 
 function parseTraitsInput(value: unknown): Record<string, number> {

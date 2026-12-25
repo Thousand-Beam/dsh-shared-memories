@@ -260,6 +260,7 @@ const persona: PersonaDoc = {
   traits: { curiosity: 0.82, rigor: 0.61, warmth: 0.74 },
   baselineHash: 'base-v1-8c31',
   updatedAt: NOW - 1_200_000,
+  ruleCards: ['回答先给结论，再展开细节。'],
 }
 
 const rules: RulesBundle = {
@@ -371,7 +372,16 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   if (method === 'POST' && path === '/snapshots/pin') return json({ ok: true })
   if (method === 'POST' && path === '/snapshots/rollback') return json({ commit: 'a1b2c3d4e5f6' })
   if (method === 'POST' && path.startsWith('/quarantine/')) return json({ ok: true })
-  if (method === 'POST' && path === '/persona') return json(persona)
+  if (method === 'POST' && path === '/persona') {
+    const body = safeBody(init)
+    if (typeof body.name === 'string') persona.name = body.name
+    if (typeof body.age === 'number') persona.age = body.age
+    if (body.traits !== null && typeof body.traits === 'object') persona.traits = body.traits as Record<string, number>
+    if (Array.isArray(body.ruleCards)) {
+      persona.ruleCards = body.ruleCards.filter((item): item is string => typeof item === 'string')
+    }
+    return json(persona)
+  }
   if (method === 'POST' && path === '/rules/promote') {
     const body = safeBody(init)
     const to = (body.to as RuleStage | undefined) ?? 'lesson'

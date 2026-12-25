@@ -1560,6 +1560,151 @@ html[data-dsm-ephemeral='1'] body::before {
   font-size: 12px;
   color: var(--dsm-text-2);
 }
+
+/* ── 人格提示词大槽 + 记忆规则卡片小槽 ─────────────────────────────── */
+.dsm-prompt-slot {
+  border: 1px solid var(--dsm-line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--dsm-accent) 4%, var(--dsm-surface));
+  overflow: hidden;
+}
+.dsm-prompt-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--dsm-hairline, var(--dsm-line));
+  background: color-mix(in srgb, var(--dsm-accent) 6%, transparent);
+}
+.dsm-prompt-slot-title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--dsm-text);
+}
+.dsm-prompt-persona {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px;
+  max-height: 360px;
+}
+.dsm-card-slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.dsm-card-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 112px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--dsm-accent) 45%, var(--dsm-line-strong, var(--dsm-line)));
+  background: color-mix(in srgb, var(--dsm-accent) 4%, transparent);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+button.dsm-card-slot {
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+button.dsm-card-slot:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsm-accent) 9%, transparent);
+  border-color: var(--dsm-accent);
+}
+button.dsm-card-slot:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 24%, transparent);
+}
+.dsm-card-slot--filled {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--dsm-accent) 35%, var(--dsm-line));
+  background: color-mix(in srgb, var(--dsm-accent) 6%, var(--dsm-surface));
+  cursor: default;
+}
+.dsm-card-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.dsm-card-slot-index {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dsm-text-2);
+}
+.dsm-card-slot-plus {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsm-accent);
+}
+.dsm-card-slot-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dsm-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.dsm-textarea {
+  height: auto;
+  min-height: 96px;
+  padding: 8px 10px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.dsm-card-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.dsm-card-pick-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsm-line);
+  background: var(--dsm-surface);
+  color: var(--dsm-text);
+  cursor: pointer;
+}
+.dsm-card-pick-item:hover:not(:disabled) {
+  border-color: var(--dsm-accent);
+  background: color-mix(in srgb, var(--dsm-accent) 6%, var(--dsm-surface));
+}
+.dsm-card-pick-item:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsm-accent) 24%, transparent);
+}
+.dsm-card-pick-kind {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--dsm-text-2);
+  border: 1px solid var(--dsm-line);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+@media (max-width: 720px) {
+  .dsm-card-slots {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.dsm-card-slot {
+    transition: none;
+  }
+}
 `
 
 /**
