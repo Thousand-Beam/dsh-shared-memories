@@ -22,7 +22,7 @@ import {
   PersonaIdentityStore,
   resolvePersonaId,
 } from '../src/host/memory/persona-identity.js'
-import { rehydratePersonaIdentitiesFromRepo } from '../src/host/prompt/persona-identity-rehydrate.js'
+import { rehydratePersonaIdentitiesFromRepo } from '../src/host/memory/rehydrate/persona-identity-rehydrate.js'
 import { openTestDb, tempRoot } from './helpers/db.js'
 
 const NOW = Date.UTC(2026, 0, 15, 3, 0, 0)

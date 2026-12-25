@@ -18,11 +18,11 @@
  * 绝不清空本机已有绑定 —— "没记录"不等于"没有技能"。
  */
 
-import type { Scope } from '../../shared/scope.js'
-import type { SkillBindInput } from '../../shared/skills.js'
-import { normalizeSkillId, normalizeSkillVersion } from '../../shared/skills.js'
-import type { SqlDriver } from '../../shared/types.js'
-import { SkillRegistry } from '../memory/skill-registry.js'
+import type { Scope } from '../../../shared/scope.js'
+import type { SkillBindInput } from '../../../shared/skills.js'
+import { normalizeSkillId, normalizeSkillVersion } from '../../../shared/skills.js'
+import type { SqlDriver } from '../../../shared/types.js'
+import { SkillRegistry } from '../skill-registry.js'
 import { mergeByKey, readStateFiles } from './state-read.js'
 
 /** `state/skills.json` 的结构（与 SnapshotEngine.#writeSkillState 一一对应）。 */

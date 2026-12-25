@@ -9,8 +9,8 @@
  * 升级后的第一次冷启动就会把用户辛苦填的名字清掉——而这件事**不报错**，
  * 用户只会觉得"它又开始乱叫人了"。
  */
-import type { SqlDriver } from '../../shared/types.js'
-import { UserProfileStore } from '../memory/user-profile.js'
+import type { SqlDriver } from '../../../shared/types.js'
+import { UserProfileStore } from '../user-profile.js'
 import { mergeByKey, readStateFiles } from './state-read.js'
 
 export interface UserProfilesStateFile {

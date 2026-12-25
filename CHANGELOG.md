@@ -1,5 +1,25 @@
 # 更新日志
 
+## 0.6.18 — 2026-12-26
+
+### 重构 · 分层解耦（纯结构，行为不变）
+
+把所有超过 850 行的大文件按职责拆开，并为分层加上可执行的守卫；没有改任何用户可见行为、配置格式或数据库结构。
+
+- **入口组合根**：`src/index.ts` 2011 → 94 行，只留 `name` / `inject` / `Config` / `apply` 与兼容导出；实现迁到 `src/host/app/`（9 个文件 2208 行）：
+  `runtime.ts`、`host-bridge.ts`、`settings.ts`、`snapshot-coordinator.ts`、`prompt-builder.ts`、`auto-distill.ts`、`api-deps.ts`、`boot.ts`、`events.ts`。
+- **HTTP 控制面**：`src/host/http/routes.ts` 1569 → 15 行薄 barrel（导出面不变）；拆出 `deps.ts`、`errors.ts`、`respond.ts`、`scope.ts`、`router.ts`（路由表 + 统一分派 + 鉴权）与 `handlers/` 下 17 个按域拆分的路由文件（37 条路由一一对应，状态码/错误码/响应形状不变）。
+- **快照与回放**：`src/host/snapshot/restore.ts` 1211 → 445 行；journal 重放逻辑拆到 `replay-applier.ts`（788 行）；`engine.ts` 保持原样（状态机耦合紧，不冒风险）。
+- **彻底删除**：`src/host/memory/purge.ts` 950 → 41 行 barrel，实现拆到 `purge/` 下 6 个内聚模块（`types` / `orchestrator` / `journal-cleanup` / `derived-state` / `host-logs` / `atomic-file`）。
+- **恢复回灌归位**：`host/prompt/` 下的 5 个 `*-rehydrate.ts` / `state-read.ts` 迁到 `src/host/memory/rehydrate/`（它们写库，不属于提示词渲染层）；`host/prompt/` 现在只剩 `sections.ts`。
+- **客户端**：`rules.tsx` 920 → 350、`panel.tsx` 870 → 340、`memory-list.tsx` 821 → 313、`styles.ts` 1920 → 62 行；子组件拆到 `src/client/{rules,panel,memory,styles}/` 共 25 个文件（每个 ≤ 350 行）。`styles/*` 拼接后的 `CONSOLE_CSS` 字节级一致（sha256 不变）。
+- **架构文档**：新增 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)——分层依赖图、依赖矩阵、模块地图、关键数据流、新功能放置决策表、重构前后规模。
+
+### 测试
+
+- 新增 `test/architecture.spec.ts` 的 4 条分层守卫（连同原有 storages 守卫共 5 条）：分层依赖方向不得反向、无循环依赖、只有存储层与 doctor 可碰 `node:sqlite`、客户端不 import `node:*`；`npm test` 现在共 **230** 条全通过。
+- `npm run self-test` 56 条、`npm run check:client`、`npm run build` 均通过；HTTP 层另经旧/新构建 758 项请求/响应差分断言核对。
+
 ## 0.6.17 — 2026-12-26
 
 ### 重做 · 规则与人格的提示词区

@@ -12,41 +12,16 @@
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
-import type { MemoryCard, PersonaDoc, PromotionPreview, RuleItem, RuleStage } from '../shared/console-api.js'
+import type { MemoryCard, PersonaDoc, PromotionPreview, RuleItem } from '../shared/console-api.js'
 import { api } from './api.js'
 import { useConsole, useStore } from './state.js'
-import { stageLabel, traitLabel } from './i18n.js'
-import { agentLabel, formatDateTime, formatRelative, shortCode } from './format.js'
-import {
-  normalizeRuleCards,
-  PERSONA_BEHAVIOUR_TONE,
-  PERSONA_FLOOR_LINE,
-  renderTraitLine,
-  RULE_CARD_MAX_CHARS,
-  RULE_CARD_SLOTS,
-} from '../shared/persona-tone.js'
-import { CardSkeleton, EmptyState, Modal, Pill, Stat, Tag } from './ui.js'
-
-const STAGES: ReadonlyArray<RuleStage> = ['observation', 'lesson', 'pattern', 'rule']
-
-const STAGE_TONE: Record<RuleStage, 'idle' | 'accent' | 'ok' | 'warn'> = {
-  observation: 'idle',
-  lesson: 'accent',
-  pattern: 'ok',
-  rule: 'warn',
-}
-
-function nextStage(stage: RuleStage): RuleStage | null {
-  const index = STAGES.indexOf(stage)
-  const next = index < 0 ? undefined : STAGES[index + 1]
-  return next ?? null
-}
-
-function previousStage(stage: RuleStage): RuleStage {
-  const index = STAGES.indexOf(stage)
-  const previous = index <= 0 ? undefined : STAGES[index - 1]
-  return previous ?? 'observation'
-}
+import { stageLabel } from './i18n.js'
+import { normalizeRuleCards, RULE_CARD_MAX_CHARS } from '../shared/persona-tone.js'
+import { CardSkeleton, EmptyState, Stat, Tag } from './ui.js'
+import { ConfirmPersonaDialog } from './rules/persona-dialog.js'
+import { PersonaCard } from './rules/persona-card.js'
+import { RuleCardPicker } from './rules/rule-card-picker.js'
+import { PendingCard, RuleCard, STAGES, nextStage } from './rules/rule-cards.js'
 
 function describe(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message !== '' ? cause.message : fallback
@@ -268,240 +243,22 @@ export function RulesView(): ReactNode {
   return (
     <div className='dsm-page'>
       {/* 人格档案 */}
-      <div className='dsm-card'>
-        <div className='dsm-card-head'>
-          <span className='dsm-h2'>人格档案</span>
-          <Tag tone='outline' title={`基线指纹：${persona.baselineHash}`}>
-            底线已落锁 · {persona.baselineHash.slice(0, 12)}
-          </Tag>
-          <span className='dsm-spacer' />
-          <span className='dsm-caption'>更新于 {formatRelative(persona.updatedAt)}</span>
-        </div>
-        <span className='dsm-caption'>这里管人格与底线，也管把踩坑逐级升格成硬规则</span>
-
-        <div className='dsm-split dsm-split--inject' style={{ marginTop: 14 }}>
-          {/* 左：编辑 */}
-          <div className='dsm-stack' style={{ gap: 12 }}>
-            <div className='dsm-form-grid'>
-              <label className='dsm-field'>
-                <span className='dsm-field-label'>名字</span>
-                <input
-                  className='dsm-input dsm-input--sm'
-                  value={persona.name}
-                  onChange={(event) => setPersona({ ...persona, name: event.target.value })}
-                />
-              </label>
-              {/* 「成长刻度」（内部字段 age）已从界面隐去：
- 它只存库、只随快照保存，不参与提示渲染。人格由下面的特质驱动，
-                  界面上再放一个数字，只会诱导用户去调它、也诱导模型去念它。 */}
-            </div>
-
-            <div className='dsm-filter-block'>
-              <span className='dsm-filter-label'>性格倾向</span>
-              <div className='dsm-stack' style={{ gap: 8 }}>
-                {Object.entries(persona.traits).map(([key, value]) => (
-                  <div className='dsm-row' key={key} style={{ gap: 8 }}>
-                    {editingKey === key ? (
-                      <input
-                        className='dsm-input dsm-input--sm'
-                        style={{ width: 108 }}
-                        autoFocus
-                        value={key}
-                        onChange={(event) => {
-                          const renamed = event.target.value
-                          setEditingKey(renamed)
-                          setPersona((current) => {
-                            if (current === null) return current
-                            const next: Record<string, number> = {}
-                            for (const [traitKey, traitValue] of Object.entries(current.traits)) {
-                              next[traitKey === key ? renamed : traitKey] = traitValue
-                            }
-                            return { ...current, traits: next }
-                          })
-                        }}
-                        onBlur={() => setEditingKey(null)}
-                      />
-                    ) : (
-                      <button
-                        type='button'
-                        className='dsm-tag dsm-tag--outline'
-                        style={{ width: 108, justifyContent: 'space-between' }}
-                        title={`改键名（当前：${key}）`}
-                        onClick={() => setEditingKey(key)}
-                      >
-                        <span className='dsm-truncate'>{traitLabel(key)}</span>
-                        <span aria-hidden='true' style={{ opacity: 0.45 }}>✎</span>
-                      </button>
-                    )}
-                    <input
-                      className='dsm-range'
-                      style={{ flex: '1 1 auto' }}
-                      type='range'
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={value}
-                      onChange={(event) => {
-                        const nextValue = Number(event.target.value)
-                        setPersona((current) =>
-                          current === null ? current : { ...current, traits: { ...current.traits, [key]: nextValue } },
-                        )
-                      }}
-                    />
-                    <span className='dsm-caption dsm-num' style={{ width: 34, textAlign: 'right' }}>
-                      {value.toFixed(2)}
-                    </span>
-                    <button
-                      type='button'
-                      className='dsm-btn dsm-btn--sm dsm-btn--ghost'
-                      onClick={() =>
-                        setPersona((current) => {
-                          if (current === null) return current
-                          const next = { ...current.traits }
-                          delete next[key]
-                          return { ...current, traits: next }
-                        })
-                      }
-                      title='删除这一项'
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <button
-                type='button'
-                className='dsm-btn dsm-btn--sm'
-                style={{ alignSelf: 'flex-start' }}
-                onClick={() =>
-                  setPersona((current) => {
-                    if (current === null) return current
-                    const next = { ...current.traits, [`trait${Object.keys(current.traits).length + 1}`]: 0.5 }
-                    return { ...current, traits: next }
-                  })
-                }
-              >
-                + 新增倾向
-              </button>
-            </div>
-
-            <div className='dsm-row' style={{ gap: 8 }}>
-              <button
-                type='button'
-                className='dsm-btn dsm-btn--primary'
-                onClick={() => {
-                  void savePersona(false)
-                }}
-                disabled={saving}
-              >
-                {saving ? '保存中…' : '保存人格'}
-              </button>
-              <button
-                type='button'
-                className='dsm-btn'
-                onClick={() => setLockOpen(true)}
-                disabled={saving}
-                title='落锁后，人格若偏离底线会被判越线拦截，且不可撤销'
-              >
-                确认写入并落锁
-              </button>
-            </div>
-          </div>
-
-          {/* 右：将注入给模型的系统提示 —— 人格原稿一张（底层），记忆规则卡片最多两张（附页） */}
-          <section className='dsm-inject' aria-label='将注入给模型的系统提示'>
-            <header className='dsm-inject-head'>
-              <span className='dsm-inject-title'>将注入给模型的系统提示</span>
-              <span className='dsm-spacer' />
-              <span className='dsm-caption'>每次对话自动生效</span>
-            </header>
-
-            <article className='dsm-sheet dsm-sheet--persona'>
-              <header className='dsm-sheet-head'>
-                <span className='dsm-sheet-title'>人格提示词</span>
-                <span className='dsm-sheet-note'>底层设定 · 不可被覆盖</span>
-              </header>
-              <div className='dsm-prompt-body'>
-                <PersonaPrompt text={renderPersonaMarkdown(persona)} />
-              </div>
-            </article>
-
-            <section className='dsm-inject-rules' aria-label='记忆规则卡片'>
-              <header className='dsm-rules-head'>
-                <span className='dsm-sheet-title'>记忆规则卡片</span>
-                <span className='dsm-rules-count'>
-                  {persona.ruleCards.length} / {RULE_CARD_SLOTS}
-                </span>
-                <span className='dsm-spacer' />
-                {persona.ruleCards.length > 0 && persona.ruleCards.length < RULE_CARD_SLOTS ? (
-                  <button
-                    type='button'
-                    className='dsm-add-btn'
-                    onClick={() => openCardPicker(persona.ruleCards.length)}
-                    disabled={cardSaving}
-                  >
-                    <span aria-hidden='true'>＋</span> 添加卡片
-                  </button>
-                ) : null}
-              </header>
-
-              {persona.ruleCards.length === 0 ? (
-                <button
-                  type='button'
-                  className='dsm-rules-empty'
-                  onClick={() => openCardPicker(0)}
-                  disabled={cardSaving}
-                >
-                  <span className='dsm-rules-empty-plus' aria-hidden='true'>
-                    ＋
-                  </span>
-                  <span className='dsm-rules-empty-text'>
-                    <span className='dsm-rules-empty-title'>添加一张规则卡片</span>
-                    <span className='dsm-caption'>
-                      从记忆里挑一条，或手写一句规则 · 最多 {RULE_CARD_SLOTS} 张
-                    </span>
-                  </span>
-                </button>
-              ) : (
-                <div className='dsm-rule-list'>
-                  {persona.ruleCards.map((card, slot) => (
-                    <article key={slot} className='dsm-sheet dsm-rule-card'>
-                      <div className='dsm-rule-card-body'>
-                        <span className='dsm-rule-index' aria-hidden='true'>
-                          {slot + 1}
-                        </span>
-                        <p className='dsm-rule-text'>{card}</p>
-                      </div>
-                      <footer className='dsm-rule-card-foot'>
-                        <span className='dsm-caption'>与人格一起注入 · 冲突时以本卡为准</span>
-                        <span className='dsm-spacer' />
-                        <button
-                          type='button'
-                          className='dsm-link-btn'
-                          onClick={() => openCardPicker(slot)}
-                          disabled={cardSaving}
-                        >
-                          更换
-                        </button>
-                        <button
-                          type='button'
-                          className='dsm-link-btn dsm-link-btn--subtle'
-                          onClick={() => {
-                            void removeCard(slot)
-                          }}
-                          disabled={cardSaving}
-                        >
-                          移除
-                        </button>
-                      </footer>
-                    </article>
-                  ))}
-                </div>
-              )}
-            </section>
-          </section>
-        </div>
-      </div>
+      <PersonaCard
+        persona={persona}
+        editingKey={editingKey}
+        saving={saving}
+        cardSaving={cardSaving}
+        setPersona={setPersona}
+        setEditingKey={setEditingKey}
+        onSave={() => {
+          void savePersona(false)
+        }}
+        onLockOpen={() => setLockOpen(true)}
+        onOpenCardPicker={openCardPicker}
+        onRemoveCard={(slot) => {
+          void removeCard(slot)
+        }}
+      />
 
       {/* 待确认升格 */}
       {pending.length === 0 ? null : (
@@ -563,85 +320,21 @@ export function RulesView(): ReactNode {
         />
       ) : null}
 
-      {cardSlot !== null ? (
-        <Modal
-          title={`插入记忆规则卡片 · 卡片 ${cardSlot === 0 ? '①' : '②'}`}
-          onClose={cardSaving ? undefined : closeCardPicker}
-          actions={
-            <>
-              <button type='button' className='dsm-btn' onClick={closeCardPicker} disabled={cardSaving}>
-                取消
-              </button>
-              <button
-                type='button'
-                className='dsm-btn dsm-btn--primary'
-                disabled={cardSaving || cardDraft.trim() === ''}
-                onClick={() => {
-                  void applyCard(cardDraft)
-                }}
-              >
-                {cardSaving ? '写入中…' : '插入这张卡片'}
-              </button>
-            </>
-          }
-        >
-          <div className='dsm-stack' style={{ gap: 10 }}>
-            <span className='dsm-caption'>
-              卡片会写进这个人格的底层系统提示，在所有对话里生效，优先级高于一般记忆。最多 {RULE_CARD_SLOTS} 张，每张 {RULE_CARD_MAX_CHARS} 字以内。
-            </span>
-            <textarea
-              className='dsm-input dsm-textarea'
-              rows={5}
-              maxLength={RULE_CARD_MAX_CHARS}
-              value={cardDraft}
-              placeholder='例如：每次回答先给结论，再给理由；不确定就直接说不确定，不要含糊其辞。'
-              aria-label='记忆规则卡片内容'
-              onChange={(event) => setCardDraft(event.target.value)}
-            />
-            <span className='dsm-caption' style={{ textAlign: 'right' }}>
-              {cardDraft.trim().length} / {RULE_CARD_MAX_CHARS}
-            </span>
-            <div className='dsm-divider' />
-            <div className='dsm-row' style={{ gap: 8 }}>
-              <span className='dsm-h3'>或从已有记忆里挑一条</span>
-              <span className='dsm-spacer' />
-              <input
-                className='dsm-input dsm-input--sm'
-                style={{ maxWidth: 180 }}
-                placeholder='筛一下…'
-                value={cardQuery}
-                aria-label='筛选已有记忆'
-                onChange={(event) => setCardQuery(event.target.value)}
-              />
-            </div>
-            {cardMemories === null ? (
-              <span className='dsm-caption'>正在读取记忆…</span>
-            ) : cardMemories.length === 0 ? (
-              <span className='dsm-caption'>还没有可用记忆。先手写一条也可以。</span>
-            ) : (
-              <div className='dsm-card-pick-list'>
-                {cardMemories
-                  .filter((memory) => cardQuery.trim() === '' || memory.text.includes(cardQuery.trim()))
-                  .map((memory) => (
-                    <button
-                      key={memory.versionId}
-                      type='button'
-                      className='dsm-card-pick-item'
-                      disabled={cardSaving}
-                      title={memory.text}
-                      onClick={() => {
-                        void applyCard(memory.text)
-                      }}
-                    >
-                      <span className='dsm-card-pick-kind'>{memory.kind}</span>
-                      {memory.text.length > 220 ? `${memory.text.slice(0, 220)}…` : memory.text}
-                    </button>
-                  ))}
-              </div>
-            )}
-          </div>
-        </Modal>
-      ) : null}
+      {cardSlot === null ? null : (
+        <RuleCardPicker
+          slot={cardSlot}
+          draft={cardDraft}
+          saving={cardSaving}
+          memories={cardMemories}
+          query={cardQuery}
+          onDraftChange={setCardDraft}
+          onQueryChange={setCardQuery}
+          onClose={closeCardPicker}
+          onApply={(raw) => {
+            void applyCard(raw)
+          }}
+        />
+      )}
 
       <div className='dsm-card dsm-card--flat'>
         <div className='dsm-row dsm-row--wrap' style={{ gap: 12 }}>
@@ -652,269 +345,6 @@ export function RulesView(): ReactNode {
         </div>
         <span className='dsm-caption'>从左到右：现象 → 经验 → 模式 → 规则，逐级升格</span>
       </div>
-    </div>
-  )
-}
-
-/* ── 单条经验 ─────────────────────────────────────────────────────────── */
-
-function RuleCard(props: { item: RuleItem; onPromote: () => void; onDelete: () => void }): ReactNode {
-  const { item } = props
-  const to = nextStage(item.stage)
-  return (
-    <article className='dsm-card'>
-      <div className='dsm-card-head'>
-        <Tag tone={STAGE_TONE[item.stage]}>{stageLabel(item.stage)}</Tag>
-        {item.confirmed ? <Tag tone='ok'>已确认</Tag> : null}
-        <Tag tone='idle'>出现 {item.occurrences} 次</Tag>
-        <span className='dsm-spacer' />
-        <span className='dsm-caption'>{formatDateTime(item.updatedAt)}</span>
-      </div>
-
-      <div className='dsm-card-body'>{item.observation}</div>
-
-      <div className='dsm-stack' style={{ gap: 6, marginTop: 10 }}>
-        {item.lesson === '' ? null : <FieldLine label='经验' text={item.lesson} />}
-        {item.pattern === '' ? null : <FieldLine label='模式' text={item.pattern} />}
-        {item.rule === '' ? null : <FieldLine label='规则' text={item.rule} />}
-      </div>
-
-      <div className='dsm-card-foot'>
-        <span className='dsm-caption dsm-mono' title={`踩坑记录 ${item.pitfallId}`}>
-          #{shortCode(item.pitfallId)}
-        </span>
-        <span className='dsm-spacer' />
-        {to === null ? (
-          <span className='dsm-caption'>已经是最高阶</span>
-        ) : (
-          <button
-            type='button'
-            className='dsm-btn dsm-btn--sm'
-            onClick={props.onPromote}
-            title='把这条踩坑升级到更高阶：先生成一个待确认的升格请求'
-          >
-            升格为「{stageLabel(to)}」
-          </button>
-        )}
-        <button
-          type='button'
-          className='dsm-btn dsm-btn--sm dsm-btn--danger'
-          onClick={props.onDelete}
-          title='删除这条踩坑记录（不可恢复）'
-        >
-          删除
-        </button>
-      </div>
-    </article>
-  )
-}
-
-function FieldLine(props: { label: string; text: string }): ReactNode {
-  return (
-    <div className='dsm-row' style={{ alignItems: 'flex-start', gap: 8 }}>
-      <span className='dsm-tag dsm-tag--outline' style={{ flex: '0 0 auto' }}>
-        {props.label}
-      </span>
-      <span style={{ fontSize: 12.5, lineHeight: 1.7 }}>{props.text}</span>
-    </div>
-  )
-}
-
-/* ── 待确认升格卡 ─────────────────────────────────────────────────────── */
-
-function PendingCard(props: {
-  request: PromotionPreview
-  onConfirm: () => void
-  onReject: () => void
-}): ReactNode {
-  const { request } = props
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-  const left = Math.max(0, Math.round((request.expiresAt - now) / 1000))
-
-  return (
-    <article className='dsm-card dsm-card--accent'>
-      <div className='dsm-card-head'>
-        <Tag tone='warn'>待确认</Tag>
-        <span className='dsm-h3'>
-          {stageLabel(previousStage(request.to))} → {stageLabel(request.to)}
-        </span>
-        <span className='dsm-spacer' />
-        <span className='dsm-caption dsm-num'>{left}s 后失效</span>
-      </div>
-      <div className='dsm-stack' style={{ gap: 6, marginTop: 10 }}>
-        <FieldLine label='现象' text={request.preview.observation} />
-        {request.preview.lesson === '' ? null : <FieldLine label='经验' text={request.preview.lesson} />}
-        {request.preview.pattern === '' ? null : <FieldLine label='模式' text={request.preview.pattern} />}
-        {request.preview.rule === '' ? null : <FieldLine label='规则' text={request.preview.rule} />}
-      </div>
-      <div className='dsm-card-foot'>
-        <span className='dsm-spacer' />
-        <button type='button' className='dsm-btn dsm-btn--sm dsm-btn--ghost' onClick={props.onReject}>
-          放弃
-        </button>
-        <button type='button' className='dsm-btn dsm-btn--sm dsm-btn--primary' onClick={props.onConfirm}>
-          确认写入
-        </button>
-      </div>
-    </article>
-  )
-}
-
-/* ── 落锁确认 ─────────────────────────────────────────────────────────── */
-
-function ConfirmPersonaDialog(props: {
-  persona: PersonaDoc
-  busy: boolean
-  onClose: () => void
-  onConfirm: () => void
-}): ReactNode {
-  const [typed, setTyped] = useState('')
-  /** 让人敲的是**名字**，不是 36 位 uuid —— 名字为空时才退回代号。 */
-  const expected = agentLabel(props.persona).trim()
-  const ok = typed.trim() === expected
-
-  return (
-    <Modal
-      title='确认写入并落锁'
-      onClose={props.onClose}
-      actions={
-        <>
-          <button type='button' className='dsm-btn dsm-btn--ghost' onClick={props.onClose} disabled={props.busy}>
-            取消
-          </button>
-          <button type='button' className='dsm-btn dsm-btn--primary' onClick={props.onConfirm} disabled={!ok || props.busy}>
-            {props.busy ? '写入中…' : '确认写入'}
-          </button>
-        </>
-      }
-    >
-      <div className='dsm-stack' style={{ gap: 10 }}>
-        <p>
-          写入后这份人格会成为该 Agent 的<strong>基线</strong>，之后的漂移会被判定为越线。
-          为了确认你动的是哪个 Agent，请把它的名字原样敲一遍：
-        </p>
-        <div className='dsm-quote' title={props.persona.agentId}>
-          {expected}
-          <span className='dsm-caption dsm-mono' style={{ marginLeft: 8 }}>
-            #{shortCode(props.persona.agentId)}
-          </span>
-        </div>
-        <input
-          className='dsm-input'
-          value={typed}
-          placeholder='在此输入 Agent 名字'
-          onChange={(event) => setTyped(event.target.value)}
-        />
-        {typed !== '' && !ok ? <Tag tone='danger'>名字不完全一致</Tag> : null}
-      </div>
-    </Modal>
-  )
-}
-
-/* ── 注入文本渲染 ─────────────────────────────────────────────────────── */
-
-/**
- * 预览"真正会注入给模型的文本"。
- *
- * 人格段直接复用 `shared/persona-tone.ts` 里那份常量与倾向格式化函数，
- * 与 `host/prompt/sections.ts` 的 `renderPersona` 是同一份来源——
- * 预览一旦比真实提示"更漂亮"，用户就会以为模型看到了他看不到的东西。
- * 这里**不出现年龄**：那个字段只存库、只随快照保存，不参与渲染。
- */
-function renderPersonaMarkdown(persona: PersonaDoc): string {
-  const lines: string[] = []
-  lines.push('## 当前人格')
-  lines.push(PERSONA_FLOOR_LINE)
-  lines.push(`- 称呼：${persona.name}`)
-  lines.push(renderTraitLine(persona.traits))
-  lines.push(...PERSONA_BEHAVIOUR_TONE)
-  return lines.join('\n')
-}
-
-type PromptBlock =
-  | { kind: 'title'; text: string }
-  | { kind: 'lead'; text: string }
-  | { kind: 'list'; items: string[] }
-
-/**
- * 把注入用的 Markdown 拆成可读的版式块：标题 / 导语 / 列表。
- *
- * 只去掉 `## `、`- `、`**` 这些 Markdown 记号，文字本身一字不改——
- * 预览与 `host/prompt/sections.ts` 注入的内容仍是同一份字符串。
- */
-function parsePromptDoc(text: string): PromptBlock[] {
-  const blocks: PromptBlock[] = []
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.replace(/\s+$/, '')
-    if (line.trim() === '') continue
-    if (line.startsWith('## ')) {
-      blocks.push({ kind: 'title', text: line.slice(3).trim() })
-      continue
-    }
-    if (line.startsWith('- ')) {
-      const last = blocks[blocks.length - 1]
-      if (last !== undefined && last.kind === 'list') {
-        last.items.push(line.slice(2))
-      } else {
-        blocks.push({ kind: 'list', items: [line.slice(2)] })
-      }
-      continue
-    }
-    const last = blocks[blocks.length - 1]
-    if (last !== undefined && last.kind === 'list') {
-      last.items[last.items.length - 1] += `\n${line.trim()}`
-      continue
-    }
-    if (last !== undefined && last.kind === 'lead') {
-      last.text += `\n${line.trim()}`
-      continue
-    }
-    blocks.push({ kind: 'lead', text: line.trim() })
-  }
-  return blocks
-}
-
-/** 只处理行内加粗 `**…**`，其余原样输出。 */
-function renderPromptInline(text: string): ReactNode {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
-    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
-      return <strong key={`b${index}`}>{part.slice(2, -2)}</strong>
-    }
-    return part
-  })
-}
-
-/** 人格提示词的阅读视图：与注入文本同源，只是把 Markdown 记号换成了版式。 */
-function PersonaPrompt(props: { text: string }): ReactNode {
-  return (
-    <div className='dsm-doc'>
-      {parsePromptDoc(props.text).map((block, index) => {
-        if (block.kind === 'title') {
-          return (
-            <p key={`t${index}`} className='dsm-doc-title'>
-              {block.text}
-            </p>
-          )
-        }
-        if (block.kind === 'lead') {
-          return (
-            <p key={`p${index}`} className='dsm-doc-lead'>
-              {renderPromptInline(block.text)}
-            </p>
-          )
-        }
-        return (
-          <ul key={`l${index}`} className='dsm-doc-list'>
-            {block.items.map((item, itemIndex) => (
-              <li key={itemIndex}>{renderPromptInline(item)}</li>
-            ))}
-          </ul>
-        )
-      })}
     </div>
   )
 }

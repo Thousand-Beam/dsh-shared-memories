@@ -8,9 +8,9 @@
  * 语义同技能/画像：文件不存在就**一条都不动**。老快照（v0.2.1 之前）没有这个文件，
  * 若把"没有文件"当成"没有任何绑定"，升级后第一次冷启动就会把本机的继承关系清空。
  */
-import type { SqlDriver } from '../../shared/types.js'
-import type { PersonaIdentity } from '../../shared/persona-identity.js'
-import { PersonaIdentityStore } from '../memory/persona-identity.js'
+import type { SqlDriver } from '../../../shared/types.js'
+import type { PersonaIdentity } from '../../../shared/persona-identity.js'
+import { PersonaIdentityStore } from '../persona-identity.js'
 import { mergeByKey, readStateFiles } from './state-read.js'
 
 export interface PersonaIdentityStateFile {

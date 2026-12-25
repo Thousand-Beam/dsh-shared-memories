@@ -27,7 +27,7 @@ import {
   readSkillBindings,
   SkillRegistry,
 } from '../src/host/memory/skill-registry.js'
-import { rehydrateSkillsFromRepo } from '../src/host/prompt/skill-rehydrate.js'
+import { rehydrateSkillsFromRepo } from '../src/host/memory/rehydrate/skill-rehydrate.js'
 import { SnapshotEngine } from '../src/host/snapshot/engine.js'
 import { ExecGitRunner } from '../src/host/snapshot/git.js'
 import { openTestDb, tempRoot } from './helpers/db.js'

@@ -18,9 +18,9 @@
 
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { SqlDriver } from '../../shared/types.js'
+import type { SqlDriver } from '../../../shared/types.js'
 import { mergeByKey, readStateFiles } from './state-read.js'
-import { normalizeRuleCards } from '../../shared/persona-tone.js'
+import { normalizeRuleCards } from '../../../shared/persona-tone.js'
 
 /** agents.json 里单个 agent 的指针（与 SnapshotEngine 写出的格式一一对应）。 */
 export interface AgentPointerEntry {

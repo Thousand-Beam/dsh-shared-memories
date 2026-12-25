@@ -20,7 +20,7 @@ import { Journal } from '../src/shared/journal.js'
 import { EMPTY_PROFILE, profileAddress, profileIsEmpty } from '../src/shared/user-profile.js'
 import { UserProfileStore } from '../src/host/memory/user-profile.js'
 import { renderUserProfile, SECTION_NAMES, SECTION_ORDERS } from '../src/host/prompt/sections.js'
-import { rehydrateUserProfilesFromRepo } from '../src/host/prompt/user-profile-rehydrate.js'
+import { rehydrateUserProfilesFromRepo } from '../src/host/memory/rehydrate/user-profile-rehydrate.js'
 import { openTestDb, tempRoot } from './helpers/db.js'
 
 const NOW = Date.UTC(2026, 0, 15, 3, 0, 0)

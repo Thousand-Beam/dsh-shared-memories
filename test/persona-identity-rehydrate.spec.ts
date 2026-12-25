@@ -22,7 +22,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
-import { rehydratePersonaIdentitiesFromRepo } from '../src/host/prompt/persona-identity-rehydrate.js'
+import { rehydratePersonaIdentitiesFromRepo } from '../src/host/memory/rehydrate/persona-identity-rehydrate.js'
 import { openTestDb, tempRoot } from './helpers/db.js'
 
 const AGENT = 'session-1'

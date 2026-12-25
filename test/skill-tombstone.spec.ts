@@ -27,7 +27,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { SkillRegistry } from '../src/host/memory/skill-registry.js'
-import { rehydrateSkillsFromRepo } from '../src/host/prompt/skill-rehydrate.js'
+import { rehydrateSkillsFromRepo } from '../src/host/memory/rehydrate/skill-rehydrate.js'
 import { openTestDb, tempRoot } from './helpers/db.js'
 
 const AGENT = 'agent-1'
