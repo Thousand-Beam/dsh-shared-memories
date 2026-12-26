@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-3da639.svg?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933.svg?style=flat-square)](https://nodejs.org)
 [![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.2.1--rc.3%20%3C0.4-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
-[![Tests](https://img.shields.io/badge/tests-230%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
+[![Tests](https://img.shields.io/badge/tests-233%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
 [![CI](https://img.shields.io/github/actions/workflow/status/Thousand-Beam/dsh-shared-memories/ci.yml?branch=main&style=flat-square&label=ci)](../../actions)
 [![No CDN](https://img.shields.io/badge/frontend-%E9%9B%B6%E5%A4%96%E9%93%BE%E3%80%81%E9%9B%B6%20CDN-8957e5.svg?style=flat-square)](#控制台)
 
@@ -395,7 +395,7 @@ npm run self-test   # 第 ⑥ 段：新建会话继承同一人格，且用解�
 
 **它做什么**
 
-1. 外部内容默认低信任度（`trust = 0.25`）；命中底线突破的写入直接进隔离区，**内容压根不进时间树**。
+1. 外部内容默认低信任度（`trust = 0.25`）；命中底线突破的写入直接进隔离区，**内容压根不进时间树**。agent 自己写的防投毒工程笔记若只是引用攻击样例做反例/回归测试，会在窄条件下标记 `defensiveMention` 并豁免；`external` / `import` 永不豁免。
 2. 洗白隔离内容是再走一次 `openVersion`，所以它自动继承时间树的一切保障（关旧版本、`seq` 递增、写 journal、可回退）。
 3. `rule` / `pattern` 未经人确认，`injectable()` 一个字都不吐；升格要人点两下确认。
 4. 人格底线声明被清空是唯一无法靠快照回退发现的事故，所以 `baseline_hash` 上锁，写死要人**手打 Agent 名字**才放行。
@@ -452,7 +452,7 @@ npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ ht
 
 最后一行是绿字 `全链路通过 ✔`，退出码 0；任何一条断言失败会红字列出并返回 1，可以直接挂 CI。
 
-- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），230 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、用户画像、会话身份绑定、journal 合并、HTTP 路由、端到端恢复。
+- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），233 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、用户画像、会话身份绑定、journal 合并、HTTP 路由、端到端恢复。
 - 分层与依赖方向见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；`test/architecture.spec.ts` 用 5 条守卫把「低层不得反向依赖高层、无循环依赖、只有存储层碰 `node:sqlite`、客户端不碰 Node 内建模块、插件不写宿主 `storages/`」焊死。
 - 诚实声明：宿主上的 System Prompt 组装（`src/host/app/prompt-builder.ts` 的 `buildPrompt()`，由 `src/index.ts` 转导出）直接复用 `prompt/sections.ts` 的 `renderPersona`（单一来源，出厂性格/成长观/守候与人格共用一份文案），并另由 `npm run self-test`（56 条端到端断言）兜底整条装配链路。
 - 客户端打的是单文件 bundle（`lib/client.js`），由 `scripts/wrap-client.mjs` 套上宿主 `__ModuleLoader__` 外壳；**样式走运行时注入 `<style>`**，所以不存在「忘了加载 CSS 就裸奔」这件事。

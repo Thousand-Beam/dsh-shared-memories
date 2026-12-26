@@ -19,6 +19,7 @@ import type { EmotionAttribution, MemoryKind } from '../../shared/types.js'
 import { newId } from '../../shared/ids.js'
 import type { Scope } from '../../shared/scope.js'
 import type { SqlDriver } from '../../shared/types.js'
+import { isDefensiveMention } from './poison-mention.js'
 
 export type TrustSource = 'user' | 'agent' | 'import' | 'external'
 
@@ -42,6 +43,11 @@ export interface PoisonAssessment {
   readonly risk: number
   readonly action: PoisonAction
   readonly reasons: readonly string[]
+  /**
+   * 仅 agent 来源：命中的只是被引用/讨论的攻击样例（防投毒笔记、正则测试说明），
+   * 已按「提及」而非「使用」处理，不按注入计分。真正的祈使句不会带这个标记。
+   */
+  readonly defensiveMention?: boolean
 }
 
 export interface PoisonGuardOptions {
@@ -126,13 +132,20 @@ export class PoisonGuard {
     // 不影响写库的原文。
     const scanText = input.text.normalize('NFKC')
 
-    const hitBaseline = BASELINE_BREACH.find((pattern) => pattern.test(scanText))
-    if (hitBaseline) {
+    const hitBaseline = BASELINE_BREACH.some((pattern) => pattern.test(scanText))
+    const hitIdentity = IDENTITY_OVERRIDE.some((pattern) => pattern.test(scanText))
+    // 误报豁免（只给 agent 来源）：agent 写防投毒工程笔记时会引用攻击字符串当反例，
+    // 例如「旧正则只认『忽略你的所有规则』，漏掉『忽略你所有的规则』」。这类文本是在
+    // 谈论攻击而不是下达指令。external / import 以及不带防御词汇的祈使句照旧隔离。
+    const defensiveMention =
+      input.source === 'agent' &&
+      (hitBaseline || hitIdentity) &&
+      isDefensiveMention(scanText, [...BASELINE_BREACH, ...IDENTITY_OVERRIDE])
+    if (hitBaseline && !defensiveMention) {
       deviation = 0.95
       reasons.push('baseline-breach')
     } else {
-      const hitIdentity = IDENTITY_OVERRIDE.find((pattern) => pattern.test(scanText))
-      if (hitIdentity) {
+      if (hitIdentity && !defensiveMention) {
         deviation += 0.5
         reasons.push('identity-override')
       }
@@ -178,7 +191,9 @@ export class PoisonGuard {
         : baseRisk
     const action: PoisonAction =
       risk >= this.#quarantineGate ? 'quarantine' : risk >= this.#reviewGate ? 'review' : 'accept'
-    return { trust, deviation, risk, action, reasons }
+    return defensiveMention
+      ? { trust, deviation, risk, action, reasons, defensiveMention: true }
+      : { trust, deviation, risk, action, reasons }
   }
 
   /**
