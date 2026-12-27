@@ -22,7 +22,7 @@ git ls-files | grep -Ei 'memory\.db|node_modules|\.test-build|credential|token'
 
 发布清单：
 
-- [x] `package.json` 声明 `dsh.engines.dsh = ">=0.2.1-rc.3"`、`engines.node = ">=22.5.0"`
+- [x] `package.json` 顶层 `engines.dsh = ">=0.4.0-rc.1 <0.5.0"` 且 `dsh.engines.dsh` 同步、`engines.node = ">=22.5.0"`
 - [x] `keywords` 含 `dsh-plugin`（GitHub topic 要手动加）
 - [x] `LICENSE` = MIT
 - [x] `README.md` 有安装、配置、能力、安全边界
@@ -123,7 +123,7 @@ npm i dsh-shared-memories
 \`\`\`
 
 ### 兼容
-Node >= 22.5 · DSH >= 0.2.1-rc.3
+Node >= 22.5 · DSH >= 0.4.0-rc.1 < 0.5.0
 ```
 
 ---
@@ -175,7 +175,7 @@ PR 正文模板：
 跨 Agent 检索需令牌并留审计。
 
 ### 自查
-- [x] dsh.engines.dsh 已声明（>=0.2.1-rc.3）
+- [x] dsh.engines.dsh 已声明（>=0.4.0-rc.1 <0.5.0）
 - [x] 客户端 entry 可加载（lib/client.js，__ModuleLoader__ 外壳已校验）
 - [x] 无硬编码凭据
 - [x] README 含安装 / 配置 / 安全边界

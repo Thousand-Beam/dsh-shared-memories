@@ -21,7 +21,7 @@ plugins:
     repo: https://github.com/Thousand-Beam/dsh-shared-memories
     homepage: https://github.com/Thousand-Beam/dsh-shared-memories#readme
     license: MIT
-    version: "0.6.19"
+    version: "0.6.20"
     status: beta
 
     summary: >-
@@ -39,7 +39,7 @@ plugins:
       令牌并留审计；外部内容默认低信任度，命中底线突破立即进隔离区。
 
     engines:
-      dsh: ">=0.2.1-rc.3"
+      dsh: ">=0.4.0-rc.1 <0.5.0"
       node: ">=22.5.0"
 
     # 市场条目里实际写的就是这一行：固定文件名 + releases/latest。

@@ -8,8 +8,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3da639.svg?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933.svg?style=flat-square)](https://nodejs.org)
-[![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.2.1--rc.3%20%3C0.4-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
-[![Tests](https://img.shields.io/badge/tests-233%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
+[![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.4.0--rc.1%20%3C0.5-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
+[![Tests](https://img.shields.io/badge/tests-252%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
 [![CI](https://img.shields.io/github/actions/workflow/status/Thousand-Beam/dsh-shared-memories/ci.yml?branch=main&style=flat-square&label=ci)](../../actions)
 [![No CDN](https://img.shields.io/badge/frontend-%E9%9B%B6%E5%A4%96%E9%93%BE%E3%80%81%E9%9B%B6%20CDN-8957e5.svg?style=flat-square)](#控制台)
 
@@ -74,7 +74,7 @@ cold → verifying → replaying → ready
 ## 快速开始
 
 ```bash
-# 需要 Node >= 22.5（node:sqlite），DSH >= 0.2.1-rc.3 且 < 0.4.0
+# 需要 Node >= 22.5（node:sqlite），DSH >= 0.4.0-rc.1 且 < 0.5.0
 # 包未发布到公共 npm registry，从 GitHub Release 下载 tgz 后本地安装：
 # 1. 打开 https://github.com/Thousand-Beam/dsh-shared-memories/releases 下载最新 dsh-shared-memories.tgz
 # 2. 在 tgz 所在目录执行：
@@ -415,8 +415,8 @@ npm run self-test   # 第 ⑥ 段：新建会话继承同一人格，且用解�
 
 ## 兼容性
 
-- Node **≥ 22.5**（依赖内置 `node:sqlite`；更早的版本需要自行接 `node:sqlite` polyfill，走 `SqlDriver` 接口）。DSH 0.3 自身要求 Node **≥ 24.22.3**，插件侧这个下限是给老宿主留的，不是重复声明。
-- DSH **≥ 0.2.1-rc.3，且 < 0.4.0**（`package.json` 的 `dsh.engines.dsh`）。已在 **0.3.0-rc.1** 上实测：五个注入点（`sidebar.panellist`、`sidebar.workspaces.session.menu.item`、`conversation.session.header.actions`、`sidebar.session.row.leading`、`shell.overlay`）全部 `active`，`doctor` 10 ok / 3 warn / 0 error。宿主仍在 rc 阶段，插件贴的是 `systemPrompt.section()` / `slots` / `locale` 注入等内部 API——**升级 DSH 前先查本插件的兼容声明，别裸升**（内部 API 一改，插件可能失效或串台）。
+- Node **≥ 22.5**（依赖内置 `node:sqlite`；更早的版本需要自行接 `node:sqlite` polyfill，走 `SqlDriver` 接口）。DSH 0.4 自带的是 Node **24.x**，插件侧这个下限是给老宿主留的，不是重复声明。
+- DSH **≥ 0.4.0-rc.1，且 < 0.5.0**（`package.json` 顶层 `engines.dsh` 与 `dsh.engines.dsh`、`peerDependencies` 同步声明）。已在 **0.4.0-rc.1** 的真实宿主上做过整机回归：插件被宿主正常加载（无 `incompatible-version`）、侧栏面板与全部标签页正常渲染、新会话创建/切换、人格与记忆规则卡片即时注入、记忆工具写入/检索/统计、手动快照、回滚并重启自动重建派生库、设置/规则/身份/技能/画像/导入/彻底销毁等接口全部走通。宿主仍在 rc 阶段，插件仍贴着 `systemPrompt.section()` / `slots` / `locale` / `webServer.register()` 等内部 API——**升级 DSH 前先查本插件的兼容声明，别裸升**。
 - 平台：Windows / macOS / Linux 均可；`core.autocrlf` 由插件在快照仓库内强制为 `false`（否则 sha256 会被 CRLF 骗过）。
 
 ---
@@ -452,8 +452,8 @@ npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ ht
 
 最后一行是绿字 `全链路通过 ✔`，退出码 0；任何一条断言失败会红字列出并返回 1，可以直接挂 CI。
 
-- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），233 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、用户画像、会话身份绑定、journal 合并、HTTP 路由、端到端恢复。
-- 分层与依赖方向见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；`test/architecture.spec.ts` 用 5 条守卫把「低层不得反向依赖高层、无循环依赖、只有存储层碰 `node:sqlite`、客户端不碰 Node 内建模块、插件不写宿主 `storages/`」焊死。
+- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），252 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、用户画像、会话身份绑定、journal 合并、HTTP 路由、控制台领域、DSH 0.4 兼容、回滚延迟重置与端到端恢复。
+- 分层与依赖方向见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；`test/architecture.spec.ts` 用 7 条守卫把「低层不得反向依赖高层、无循环依赖、只有存储层碰 `node:sqlite`、客户端不碰 Node 内建模块、插件不写宿主 `storages/`、HTTP handlers 不碰数据库或 SQL、handlers 只经 `memory/console/**` 访问业务」焊死。
 - 诚实声明：宿主上的 System Prompt 组装（`src/host/app/prompt-builder.ts` 的 `buildPrompt()`，由 `src/index.ts` 转导出）直接复用 `prompt/sections.ts` 的 `renderPersona`（单一来源，出厂性格/成长观/守候与人格共用一份文案），并另由 `npm run self-test`（56 条端到端断言）兜底整条装配链路。
 - 客户端打的是单文件 bundle（`lib/client.js`），由 `scripts/wrap-client.mjs` 套上宿主 `__ModuleLoader__` 外壳；**样式走运行时注入 `<style>`**，所以不存在「忘了加载 CSS 就裸奔」这件事。
 - 运行时缺 `node:sqlite` 时测试**跳过而非失败**——CI 该红在真 bug 上，不该红在 Node 版本上。

@@ -23,7 +23,7 @@ import {
   type SharedHost,
   type WorkspaceRegistryLike,
 } from './host-bridge.js'
-import { buildPrompt } from './prompt-builder.js'
+import { buildPrompt, refreshPrompt } from './prompt-builder.js'
 import type { Runtime } from './runtime.js'
 import type { SettingsController } from './settings.js'
 
@@ -50,6 +50,15 @@ export function createApiDeps(input: ApiDepsInput): MemoriesApiDeps {
     workspaceId,
     deviceId,
     onWarn: warn,
+    refreshPrompts: () => {
+      try {
+        void refreshPrompt(runtime, config).catch((error: unknown) => {
+          warn(`提示词缓存重建失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+      } catch (error) {
+        warn(`提示词缓存重建失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    },
     db: () => runtime.db,
     snapshots: () => runtime.snapshots,
     restore: () => runtime.restore,

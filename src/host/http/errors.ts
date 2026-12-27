@@ -10,6 +10,7 @@ import { RestoreError } from '../snapshot/restore.js'
 import { GitCommandError } from '../snapshot/git.js'
 import { PitfallError } from '../memory/pitfall.js'
 import { PurgeError } from '../memory/purge.js'
+import { ConsoleError } from '../memory/console/errors.js'
 import { ScopeViolation } from '../../shared/scope.js'
 
 class ApiError extends Error {
@@ -32,6 +33,8 @@ class ApiError extends Error {
  */
 function statusOf(error: unknown): { status: number; code: string } {
   if (error instanceof ApiError) return { status: error.status, code: error.code }
+  // 控制台领域错误自带语义化状态码（400/404/422/503…），原样写回响应。
+  if (error instanceof ConsoleError) return { status: error.status, code: error.code }
   // 越界访问一律 403：这既不是参数错，也不是服务端错。
   if (error instanceof ScopeViolation) return { status: 403, code: error.code }
   // 423 Locked：恢复未 ready 时整库只读，"锁着"比"不可用"更准确。

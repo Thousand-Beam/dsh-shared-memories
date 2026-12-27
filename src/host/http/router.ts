@@ -7,8 +7,8 @@
  *   - 好处：客户端 api.ts 的 19 个端点只对应一次 `webServer.register`，装配失败
  *     点只有一个；新增端点不会因为"忘了写 policy"而在装配期炸掉（mneme 的做法
  *     是逐条 exact，好处是每个端点独立声明策略，代价是 40+ 次登记）。
- *   - 代价：鉴权策略是整条前缀级的。这里选 `token-write`——读接口开放（面板要
- *     能读），写接口在配置了 apiToken 时必须带 Bearer。
+ *   - 鉴权：整条前缀都要有效会话。DSH 0.4 由宿主按 `auth: 'required'` 在进入
+ *     handler 前统一拦截；旧宿主认 `policy: 'token-write'`，额外字段被忽略。
  *
  * 分派结构：handler 按域拆在 ./handlers/*，各自导出 `{ method, path, handle }`
  * 路由定义；这里汇总成 ROUTE_TABLE，dispatch 先补宿主 connection 鉴权，再按
@@ -88,6 +88,7 @@ export function registerRoutes(webServer: WebServerLike, deps: MemoriesApiDeps):
     kind: 'prefix',
     path: API_PREFIX,
     policy: 'token-write',
+    auth: 'required',
     handler: (req, res) => {
       void dispatch(req, res, deps).catch((error: unknown) => {
         sendJson(res, 500, { ok: false, error: { code: 'internal-error', message: describe(error) } })
@@ -105,12 +106,10 @@ async function dispatch(
   const path = url.pathname.slice(API_PREFIX.length) || '/'
   const method = (req.method ?? 'GET').toUpperCase()
 
-  // P0（评价三）：宿主的 webServer.register 会静默忽略 route.policy（token-write 从不
-  // 被检查），所以「彻底销毁」这类破坏性写操作对任何能摸到本机端口的人都是裸奔的。
-  // 这里对所有请求（含读）补一道宿主 connection 鉴权（cookie / API 令牌 / Host-Origin
-  // 栅栏）——读接口同样泄露全部记忆、快照清单与隔离区数据，不能只护写不护读（终审
-  // D-07）。面板是同源 fetch（默认带 cookie），能正常通过；裸 curl 无 cookie 会被拒。
-  // connection 拿不到时跳过（无 webServer 的 headless profile 本就没有 HTTP 面）。
+  // 旧宿主（≤0.3）的 webServer.register 会静默忽略 route.policy，所以这里对所有请求
+  // （含读）补一道 connection.requestRejection。DSH 0.4 已移除该方法，改由 webServer
+  // 按 WebRoute.auth 统一鉴权（见 registerRoutes 传入的 auth:'required'），此分支为
+  // 旧宿主兼容保留；两种宿主都不依赖客户端可伪造的 Host 头单独做判断。
   if (typeof deps.connection?.requestRejection === 'function') {
     const rejection = deps.connection.requestRejection(req)
     if (rejection !== undefined) {
@@ -128,7 +127,17 @@ async function dispatch(
       return sendJson(res, 404, { ok: false, error: { code: 'not-found', message: `${method} ${path}` } })
     }
     const ctx: RequestContext = { req, res, deps, url, path, method }
-    return await handler(ctx)
+    const result = await handler(ctx)
+    // 读画像改名字、绑技能、确认规则等写入都会改变下一次注入的系统提示词。
+    // 重建失败只影响缓存的新鲜度，不能把已经成功的写请求改写成 500。
+    if (method !== 'GET') {
+      try {
+        await deps.refreshPrompts?.()
+      } catch {
+        /* 写已经完成；下一次 boot/config-reload 会整体重建 */
+      }
+    }
+    return result
   } catch (error) {
     const mapped = statusOf(error)
     return sendJson(res, mapped.status, { ok: false, error: { code: mapped.code, message: describe(error) } })

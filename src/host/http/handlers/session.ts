@@ -1,54 +1,48 @@
 /**
  * dsh-shared-memories — 会话策略、会话列表与无痕清单（/session-policy、/sessions、/session-policies）
+ * ---------------------------------------------------------------------------
+ * HTTP 层只做请求解析、可写屏障与响应；策略读写与无痕补删在 memory/console/session.ts。
  */
 
-import { isSafeScopeToken } from '../../../shared/scope.js'
-import { forgetSessionTraces } from '../../memory/session-policy.js'
-import type { ArchiveMode } from '../../../shared/session-policy.js'
-import { isArchiveMode, normalizePolicyInput, toPolicyDto } from '../../../shared/session-policy.js'
+import { ConsoleError } from '../../memory/console/errors.js'
+import {
+  listEphemeralSessions,
+  listSessions,
+  readSessionPolicy,
+  writeSessionPolicy,
+} from '../../memory/console/session.js'
+import { consoleContext } from '../console-context.js'
 import type { RequestContext, RouteDefinition } from '../deps.js'
-import { ApiError } from '../errors.js'
 import { ok, readJson, reqStr, sendJson, str } from '../respond.js'
 
 function handleReadSessionPolicy({ res, deps, url }: RequestContext): void {
-  const store = deps.policies?.()
-  if (!store) throw new ApiError('policies-unavailable', '会话策略尚未就绪', 503)
+  if (!deps.policies?.()) {
+    throw new ConsoleError('policies-unavailable', '会话策略尚未就绪', 503)
+  }
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  if (sessionId === '') throw new ApiError('missing-session', '缺少 sessionId')
-  const policy = store.get(sessionId, deps.workspaceId, url.searchParams.get('agentId') ?? '')
-  return sendJson(res, 200, ok(toPolicyDto(policy)))
+  if (sessionId === '') throw new ConsoleError('missing-session', '缺少 sessionId')
+  const agentId = url.searchParams.get('agentId') ?? ''
+  return sendJson(res, 200, ok(readSessionPolicy(consoleContext(deps), sessionId, agentId)))
 }
 
 async function handleWriteSessionPolicy({ req, res, deps }: RequestContext): Promise<void> {
-  const store = deps.policies?.()
-  if (!store) throw new ApiError('policies-unavailable', '会话策略尚未就绪', 503)
+  if (!deps.policies?.()) {
+    throw new ConsoleError('policies-unavailable', '会话策略尚未就绪', 503)
+  }
   const body = await readJson(req)
   const sessionId = reqStr(body, 'sessionId')
   deps.barrier.assertWritable('session-policy')
-  const input = normalizePolicyInput({
-    ephemeral: body.ephemeral === true ? true : body.ephemeral === false ? false : undefined,
-    ...(isArchiveMode(body.archiveMode) ? { archiveMode: body.archiveMode as ArchiveMode } : {}),
+  const policy = writeSessionPolicy(consoleContext(deps), {
+    sessionId,
+    ephemeral: body.ephemeral,
+    archiveMode: body.archiveMode,
+    agentId: str(body.agentId),
   })
-  const policyAgentId = str(body.agentId) ?? ''
-  // V62-21：脏 agentId 与 /persona /skills /identity 同规则；缺省 '' 表示跨 agent，合法。
-  if (policyAgentId !== '' && !isSafeScopeToken(policyAgentId)) {
-    throw new ApiError('invalid-agent-id', 'agentId 含非法字符，拒绝写入', 400)
-  }
-  const policy = store.set(sessionId, deps.workspaceId, input, policyAgentId)
-  // 无痕是"创建时就定"的，而宿主先发 agent/created、后把 sessionId 交回客户端，
-  // 中间那一瞬已经登记过人格。这里补删，让"无痕"在库里真的是零痕迹。
-  if (policy.ephemeral) {
-    const db = deps.db()
-    const removed = db === undefined ? 0 : forgetSessionTraces(db, deps.workspaceId, sessionId)
-    if (removed > 0) {
-      deps.onWarn?.(`无痕会话 ${sessionId} 创建时残留的 ${removed} 行登记已清除`)
-    }
-  }
-  return sendJson(res, 200, ok(toPolicyDto(policy)))
+  return sendJson(res, 200, ok(policy))
 }
 
 function handleListSessions({ res, deps }: RequestContext): void {
-  return sendJson(res, 200, ok({ items: deps.sessions?.() ?? [] }))
+  return sendJson(res, 200, ok({ items: listSessions(consoleContext(deps)) }))
 }
 
 /**
@@ -56,9 +50,10 @@ function handleListSessions({ res, deps }: RequestContext): void {
  * 只返回 id，不返回策略细节——徽标只需要知道"在不在这个集合里"。
  */
 function handleEphemeralSessions({ res, deps }: RequestContext): void {
-  const store = deps.policies?.()
-  if (!store) throw new ApiError('policies-unavailable', '会话策略尚未就绪', 503)
-  return sendJson(res, 200, ok({ ephemeral: store.ephemeralSessions(deps.workspaceId) }))
+  if (!deps.policies?.()) {
+    throw new ConsoleError('policies-unavailable', '会话策略尚未就绪', 503)
+  }
+  return sendJson(res, 200, ok(listEphemeralSessions(consoleContext(deps))))
 }
 
 const sessionRoutes: RouteDefinition[] = [

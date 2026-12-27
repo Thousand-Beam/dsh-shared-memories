@@ -29,15 +29,20 @@ export interface WebServerLike {
     kind: 'exact' | 'prefix'
     path: string
     policy: 'open' | 'token' | 'token-write'
+    /**
+     * DSH 0.4 的 WebRoute.auth（默认 required）。新宿主由 webServer 在进入 handler 前
+     * 统一鉴权；旧宿主忽略该字段，继续由 dispatch 里的 connection.requestRejection 兜底。
+     * 两个字段同时传：新旧宿主各取所需，额外字段会被忽略。
+     */
+    auth?: 'required' | 'anonymous' | 'deny'
     handler: (req: IncomingMessage, res: ServerResponse) => unknown
   }): () => void
 }
 
 /**
- * 宿主 connection 服务的最小面。宿主的 webServer.register 会静默忽略 route.policy
- * （实测：dsh-host-webserver 只存 kind/path/handler，从不检查 policy 字段），所以
- * token-write 的鉴权不能靠宿主的 policy 声明，只能由插件自己在 handler 里调宿主的
- * connection.admit 补齐。`requestRejection` 返回 401/403 表示该拒绝，undefined 放行。
+ * 宿主 connection 服务的最小面。旧宿主（≤0.3）的 webServer 忽略 route.policy，
+ * 需要插件在 handler 里调 `requestRejection` 补齐鉴权；DSH 0.4 已移除该方法，
+ * 改由 webServer 按 WebRoute.auth（默认 required）统一鉴权，故这里仅保留旧接口兼容。
  */
 export interface ConnectionLike {
   requestRejection?(req: IncomingMessage): number | undefined
@@ -68,9 +73,8 @@ export interface MemoriesApiDeps {
   snapshots(): SnapshotEngine | undefined
   restore(): RestoreEngine | undefined
   /**
-   * 宿主 connection 服务（可选）。宿主的 webServer.register 会静默忽略 route.policy，
-   * 所以写接口的鉴权由 dispatch 自己调 connection.requestRejection 补齐；拿不到就
-   * 跳过鉴权（headless 等无 webServer 的 profile 本就没有 HTTP 面）。
+   * 宿主 connection 服务（可选）。旧宿主上由 dispatch 调 requestRejection 兜底；
+   * 0.4 没有该方法，改由宿主按 WebRoute.auth 在进入 handler 前拦截。
    */
   readonly connection?: ConnectionLike
   /** 手动保存：走 SnapshotEngine.snapshot('manual')。 */
@@ -164,6 +168,11 @@ export interface MemoriesApiDeps {
   policies?(): SessionPolicyStore | undefined
   /** 非致命告警出口（无痕补删之类"收拾残局"的动静，写不进日志也不该拦住请求）。 */
   onWarn?(message: string): void
+  /**
+   * 重建所有 Agent 的系统提示词缓存。画像/技能/规则等写入会改变注入内容，
+   * 路由在非 GET 请求完成后调用它，避免会话继续看到旧画像。可选，便于旧装配与单测。
+   */
+  refreshPrompts?(): void
   /** 会话列表（控制台选会话用；读不到就返回空，不影响其它视图）。 */
   sessions?(): readonly { sessionId: string; title: string }[]
   /** 启动一次提炼：立即返回 jobId，进度靠轮询。 */

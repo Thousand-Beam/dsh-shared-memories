@@ -39,8 +39,14 @@ import { installConsoleStyles } from './styles.js'
 
 export const name = 'dsh-shared-memories'
 
-/** `slots` 提供座位槽，`locale` 提供文案（本轮文案直接写中文，暂不接 locale 字典）。 */
-export const inject = ['slots', 'locale']
+/**
+ * `slots` 提供座位槽，`locale` 提供文案，`sessions` 提供主视图会话列表。
+ *
+ * DSH 0.4 的 sessions 客户端要等 connection/remote 等一串服务就绪后才注册，
+ * 不一定早于本插件 apply。写进 inject 后 Cordis 会等它可用再调用 apply；
+ * 否则 attachSessions 只试一次，拿不到就永久退化成"不跟随会话切换"。
+ */
+export const inject = ['slots', 'locale', 'sessions']
 
 /** 侧栏图标：24×24 的极简"云 + 三点"，与宿主原生图标的视觉重量对齐。 */
 function CloudGlyph(props: { size?: number }): unknown {

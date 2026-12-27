@@ -162,22 +162,39 @@ export function registerHostEffects(host: SharedHost, ctx: HostEffectsContext): 
     }),
   )
 
-  // ③-1 归档/停会话时的提取。宿主没有 session/archive 事件（已核对
-  // dsh-workspace：archiveSession 只做 setState + parallel('workspace/session-stop')），
-  // 所以这里挂 workspace/session-stop——它是归档链路上唯一可监听的点。
+  // ③-1 归档时的提取。
+  // DSH 0.4：归档完成后宿主先发 `workspace/session-archived {sessionId}`，随后再发
+  // `workspace/session-stop {sessionIds:[sessionId]}`；而删除/取消也只发 session-stop
+  // （且是数组）。所以新宿主只认 session-archived，避免把删除/取消误当成归档提炼。
+  // 旧宿主没有 session-archived，仍用 session-stop 的单值 `sessionId` 兼容。
   // 无痕或策略为 off 时什么都不做，用户点"仅归档"就不会多出记忆。
+  const distillIfEnabled = (sessionId: string): void => {
+    if (sessionId === '') return
+    const policies = runtime.policies
+    if (policies === undefined || runtime.distill === undefined) return
+    const policy = policies.get(sessionId, workspaceId, '')
+    if (policy.ephemeral || policy.archiveMode === 'off') return
+    const mode = policy.archiveMode === 'deep' ? 'deep' : 'incremental'
+    startDistill(host, runtime, sessionId, mode, warn)
+  }
   disposers.push(
-    host.on('workspace/session-stop', async (...args: unknown[]) => {
+    host.on('workspace/session-archived', (...args: unknown[]) => {
       const payload = args[0]
       if (payload === null || typeof payload !== 'object') return
       const sessionId = (payload as { sessionId?: unknown }).sessionId
       if (typeof sessionId !== 'string' || sessionId === '') return
-      const policies = runtime.policies
-      if (policies === undefined || runtime.distill === undefined) return
-      const policy = policies.get(sessionId, workspaceId, '')
-      if (policy.ephemeral || policy.archiveMode === 'off') return
-      const mode = policy.archiveMode === 'deep' ? 'deep' : 'incremental'
-      startDistill(host, runtime, sessionId, mode, warn)
+      distillIfEnabled(sessionId)
+    }),
+  )
+  disposers.push(
+    host.on('workspace/session-stop', (...args: unknown[]) => {
+      const payload = args[0]
+      if (payload === null || typeof payload !== 'object') return
+      // 旧宿主：单值 sessionId。0.4 的 session-stop 只带 sessionIds 数组（删除/取消），
+      // 这里不接；新宿主的归档由上面的 session-archived 负责，不会重复触发。
+      const sessionId = (payload as { sessionId?: unknown }).sessionId
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      distillIfEnabled(sessionId)
     }),
   )
 
@@ -317,6 +334,16 @@ export function registerHostEffects(host: SharedHost, ctx: HostEffectsContext): 
         guard: () => runtime.guard,
         assertWritable: (operation: string) => barrier.assertWritable(operation),
         isEphemeral: (sessionId: string) => runtime.policies?.isEphemeral(sessionId) === true,
+        onChanged: () => {
+          // 模型刚记住/忘掉的偏好可能属于静态规则段；重建缓存，下一轮马上能看到。
+          try {
+            void refreshPrompt(runtime, config).catch((error: unknown) => {
+              warn(`提示词缓存重建失败：${error instanceof Error ? error.message : String(error)}`)
+            })
+          } catch (error) {
+            warn(`提示词缓存重建失败：${error instanceof Error ? error.message : String(error)}`)
+          }
+        },
         onWarn: warn,
       },
     )

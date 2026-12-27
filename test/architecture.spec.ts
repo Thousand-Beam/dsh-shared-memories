@@ -12,6 +12,11 @@
  *   - 禁止循环依赖；
  *   - 只有存储层（与诊断脚本 doctor）可以直接碰 node:sqlite；
  *   - 客户端不得直接 import Node 内建模块（只能走 shared/client）。
+ *
+ * v0.6.20 的二轮解耦把控制面业务继续下沉到 host/memory/console/**，再补两条：
+ *   - HTTP handlers 不得直接取数据库或内嵌 SQL；
+ *   - HTTP handlers 只能经 memory/console 的领域服务读写业务（不得绕过它直接
+ *     import 低层的存储/快照/蒸馏/提示词/其它 memory 模块）。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -241,5 +246,56 @@ test('架构守卫：客户端不直接依赖 Node 内建模块', async () => {
     offenders,
     [],
     'src/client 只能依赖 shared/client 与浏览器可用的 npm 包：\n' + offenders.join('\n'),
+  )
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.6.20 二轮解耦：控制面业务下沉守卫
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('架构守卫：HTTP handlers 不得直接取数据库或内嵌 SQL', async () => {
+  const files = await loadSourceGraph()
+  const stripComments = (s: string): string => s.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+  const sqlKeyword = /\b(SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE)\b/
+  const offenders: string[] = []
+  for (const file of files) {
+    const rel = file.rel.replace(/\\/g, '/')
+    if (!rel.startsWith('host/http/handlers/')) continue
+    const code = stripComments(file.text)
+    if (/\bdeps\s*\.\s*db\s*\(/.test(code) || /\bctx\s*\.\s*db\b/.test(code)) {
+      offenders.push(`${rel}: 直接读取数据库（应委托 memory/console/** 领域服务）`)
+    }
+    const sql = code.match(sqlKeyword)
+    if (sql) offenders.push(`${rel}: 出现 SQL 关键字 ${sql[1]}（应下沉到领域层或存储层）`)
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'HTTP handler 只负责解析请求与包装响应，数据库访问与业务判断属于 memory/console/**：\n' +
+      offenders.join('\n'),
+  )
+})
+
+test('架构守卫：HTTP handlers 只能经 memory/console 领域服务访问业务', async () => {
+  const files = await loadSourceGraph()
+  const offenders: string[] = []
+  for (const file of files) {
+    const rel = file.rel.replace(/\\/g, '/')
+    if (!rel.startsWith('host/http/handlers/')) continue
+    for (const imp of file.imports) {
+      const target = imp.target?.replace(/\\/g, '/')
+      if (!target) continue // 解析不到源文件的相对导入已由分层方向守卫报错
+      if (target.startsWith('host/http/') || target.startsWith('shared/')) continue
+      if (target.startsWith('host/memory/console/')) continue
+      if (target === 'host/settings-overrides.ts' || target.startsWith('host/doctor')) continue
+      offenders.push(`${rel} -> ${target}: handlers 不允许绕过领域服务直接 import ${target}`)
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'HTTP handlers 的业务读写只能调 memory/console/** 的领域函数（或 deps 里的服务方法）；' +
+      '存储/快照/蒸馏/提示词/其它 memory 模块属于下层，不得被 handler 直接 import：\n' +
+      offenders.join('\n'),
   )
 })

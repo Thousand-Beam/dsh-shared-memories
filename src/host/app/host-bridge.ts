@@ -13,9 +13,6 @@ import type { ChatTurn } from '../distill/chunker.js'
 import { eventsToTurns, messagesToTurns } from '../distill/messages.js'
 import type { Complete } from '../distill/service.js'
 import type { ToolRegistryLike } from '../memory/memory-tools.js'
-// 注入消息的来源声明只认这一处：插件名、`plugin:<插件名>`、断言全在 shared 里。
-// 不允许再手写 `source: { kind: 'plugin' }`——那会在宿主格式化阶段把整个会话搞崩。
-import { producerMessages } from '../../shared/message-source.js'
 
 /** PromptSection 的最小形状（宿主真正的类型在 dsh-system-prompt 里，不在这份源码里）。 */
 export interface PromptSectionLike {
@@ -77,6 +74,8 @@ export function lookupService(host: SharedHost, name: string): unknown {
 
 /** 宿主 workspaceRegistry（dsh-workspace）的最小投影：只取 list / unarchive / detach。 */
 export interface WorkspaceRegistryLike {
+  /** DSH 0.4：取消归档是 registry 顶层操作，不再挂到每个 workspace 实体上。 */
+  unarchiveSession?(sessionId: string): void | Promise<void>
   list?(): readonly {
     unarchiveSession?(sessionId: string): void | Promise<void>
     detachSession?(sessionId: string): Promise<void>
@@ -99,8 +98,21 @@ export async function detachSessionFromWorkspaces(
   sessionId: string,
   warn: (message: string) => void,
 ): Promise<number> {
-  if (registry === undefined || typeof registry.list !== 'function') return 0
+  if (registry === undefined) return 0
   if (sessionId === '') return 0
+  // DSH 0.4 把 unarchiveSession 提到了 WorkspaceRegistry 顶层。新宿主上只调用这一次，
+  // 旧宿主没有顶层方法时再退回逐个 workspace 实体的老写法。
+  const topLevelUnarchive = typeof registry.unarchiveSession === 'function'
+  if (topLevelUnarchive) {
+    try {
+      await registry.unarchiveSession?.(sessionId)
+    } catch (cause) {
+      warn(
+        `取消会话 ${sessionId} 的归档标记失败：${cause instanceof Error ? cause.message : String(cause)}`,
+      )
+    }
+  }
+  if (typeof registry.list !== 'function') return 0
   let detached = 0
   for (const ws of registry.list() ?? []) {
     if (ws === null || typeof ws !== 'object') continue
@@ -108,7 +120,7 @@ export async function detachSessionFromWorkspaces(
     // 却还躺在 archivedSessionIds 里，宿主 UI 对「已归档但没有归属」的会话会兜底渲染成
     // 「未分组」组的一行——比原来的「重启复活」更难看。unarchiveSession 只做列表过滤，
     // 不会把 id 塞回 sessionIds（dsh-workspace 的 archived 槽位与 sessionIds 是两张表）。
-    if (typeof ws.unarchiveSession === 'function') {
+    if (!topLevelUnarchive && typeof ws.unarchiveSession === 'function') {
       try {
         await ws.unarchiveSession(sessionId)
       } catch (cause) {
@@ -146,11 +158,39 @@ export interface SessionQueryLike {
   listSessions?: () => Promise<readonly unknown[]>
 }
 
-/** 从流式 chunk 里抠文本：宿主各适配器字段不完全一致，能抠到就用。 */
+/**
+ * 识别 DSH 0.4 流式响应的终态错误。`LlmRuntime.stream()` 会把适配器异常包成
+ * `{type:'finish', reason:{kind:'error'|'aborted', failure}}` 而不是向迭代器抛出，
+ * 所以调用方必须检查 finish，否则会把空文本或半截文本当成功结果。
+ */
+export function streamFailureOf(chunk: unknown): Error | undefined {
+  if (chunk === null || typeof chunk !== 'object') return undefined
+  const record = chunk as {
+    type?: unknown
+    reason?: { kind?: unknown; failure?: { message?: unknown; code?: unknown; status?: unknown } }
+  }
+  if (record.type !== 'finish') return undefined
+  const kind = record.reason?.kind
+  if (kind !== 'error' && kind !== 'aborted') return undefined
+  const failure = record.reason?.failure
+  const message = typeof failure?.message === 'string' && failure.message !== '' ? failure.message : '未知错误'
+  const code = typeof failure?.code === 'string' && failure.code !== '' ? failure.code : kind
+  const status = typeof failure?.status === 'number' ? ` HTTP ${failure.status}` : ''
+  const prefix = kind === 'aborted' ? 'LLM 调用被中止' : 'LLM 调用失败'
+  return new Error(`${prefix}（${code}${status}）：${message}`)
+}
+
+/**
+ * 从流式 chunk 里抠正文文本。
+ * DSH 0.4 的 `reasoning-delta` 也带 `text` 字段，但那是模型思考，绝不能拼进提炼结果；
+ * 新格式只认 `text-delta`。老格式（没有 `type`）保留原来的通用提取作为兼容。
+ */
 export function chunkText(chunk: unknown): string {
   if (typeof chunk === 'string') return chunk
   if (chunk === null || typeof chunk !== 'object') return ''
   const record = chunk as Record<string, unknown>
+  if (record.type === 'text-delta') return typeof record.text === 'string' ? record.text : ''
+  if (record.type === 'reasoning-delta' || record.type === 'finish') return ''
   for (const key of ['text', 'delta', 'content']) {
     const value = record[key]
     if (typeof value === 'string') return value
@@ -191,22 +231,26 @@ export function makeComplete(host: SharedHost, warn: (message: string) => void):
   const selection = lookupService(host, 'agentDefaultModel') as { currentSelection?: () => { provider?: string; model?: string } } | undefined
   return async (system: string, user: string): Promise<string> => {
     const picked = selection?.currentSelection?.() ?? {}
-    // ⚠️ 这里曾经直接甩给宿主两条裸消息（只有 role/content），宿主 v4 校验
-    // 一口咬死：`format v4 message requires a producer-owned source kind`，
-    // 而且是在**格式化阶段**炸的——一次提炼能把整个会话带走。
-    // 现在统一过 producerMessages()：补齐 `plugin:dsh-shared-memories` 并当场自检。
+    if (typeof picked.provider !== 'string' || picked.provider === '' || typeof picked.model !== 'string' || picked.model === '') {
+      throw new Error('没有可用的默认模型（agentDefaultModel.currentSelection 为空）')
+    }
+    // DSH 0.4：一次性调用用 `system` 字段传系统提示；messages 只放 identity-free 的
+    // RequestUserInput（不带 id/source）。不能再伪造持久 Message 的 producer source——
+    // 0.4 已取消通用的 plugin source kind，而且格式化阶段抛错会把整次提炼带走。
     const request = {
-      ...(picked.provider !== undefined ? { provider: picked.provider } : {}),
-      ...(picked.model !== undefined ? { model: picked.model } : {}),
-      messages: producerMessages([
-        { role: 'system', content: [{ type: 'text', text: system }] },
-        { role: 'user', content: [{ type: 'text', text: user }] },
-      ]),
+      provider: picked.provider,
+      model: picked.model,
+      system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
     }
     const stream = llm.stream?.(request)
     if (stream === undefined) throw new Error('llm.stream 不可用')
     let text = ''
-    for await (const chunk of stream) text += chunkText(chunk)
+    for await (const chunk of stream) {
+      const failure = streamFailureOf(chunk)
+      if (failure !== undefined) throw failure
+      text += chunkText(chunk)
+    }
     if (text.trim() === '') throw new Error('LLM 返回空文本')
     return text
   }

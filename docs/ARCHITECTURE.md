@@ -1,6 +1,6 @@
 # dsh-shared-memories 架构与分层
 
-> 适用版本：v0.6.18 起。这份文档回答三个问题：**东西都在哪、谁可以依赖谁、新功能该放哪。**
+> 适用版本：v0.6.20 起。这份文档回答三个问题：**东西都在哪、谁可以依赖谁、新功能该放哪。**
 > 约束不是口头约定，`test/architecture.spec.ts` 会逐条检查，违反了 `npm test` 直接红。
 
 ## 一、一句话
@@ -9,7 +9,7 @@
 
 - **状态**只存在两处：数据根里的 `memory.db`（SQLite，schema v9）和 `journal` 追加日志；`git` 只负责把数据根打成快照、打 tag、必要时回滚（**没有远端、没有同步**）。
 - **提示词**由 `host/prompt/sections.ts` 的 `render*` 纯函数拼出来（人格 + 记忆规则卡片 + 用户画像 + 已确认规则 + 逐轮召回），由 `host/app/prompt-builder.ts` 按 Agent 缓存。
-- **控制面**是挂在 `/dsh/shared-memories` 前缀下的一组 HTTP 接口；**面板**是 `src/client/**` 打包出来的单个浏览器 bundle。
+- **控制面**是挂在 `/dsh/shared-memories` 前缀下的一组 HTTP 接口；handler 只解析请求、调领域服务、包响应，业务与 SQL 在 `host/memory/console/**`。**面板**是 `src/client/**` 打包出来的单个浏览器 bundle。
 - **组合根**只有 `src/index.ts` 一个，94 行，只做装配，不写业务。
 
 ## 二、分层依赖图
@@ -36,7 +36,8 @@
 │ host/http/** │ │ config      │ │ host/distill│ │ host/snapshot/**            │
 │ router +     │ │ doctor.ts   │ │             │ │ barrier / engine / restore  │
 │ handlers/*   │ │ settings-   │ │             │ │ replay-applier / git /      │
-│              │ │ overrides.ts│ │             │ │ manifest                    │
+│ console-     │ │ overrides.ts│ │             │ │ manifest                    │
+│ context.ts   │ │             │ │             │ │                             │
 └───────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────────────────────┘
         │               │               │               │
         ▼               ▼               ▼               ▼
@@ -48,7 +49,7 @@
 │ memory  src/host/memory/**   timetree / scoped-query / recall / consolidate / │
 │         pitfall / poison / persona-identity / skill-registry / user-profile / │
 │         importer / session-policy / merge-agent / prune-noise / memory-tools │
-│         purge/**（6 文件）  rehydrate/**（5 文件）                             │
+│         console/**（14 文件）  purge/**（6 文件）  rehydrate/**（5 文件）        │
 └───────────────────────────────┬──────────────────────────────────────────────┘
                                 ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -68,7 +69,7 @@
 |---|---|---|
 | shared | `src/shared/**` | shared |
 | storage | `src/host/storage/**` | shared, storage |
-| memory | `src/host/memory/**`（含 `purge/**`、`rehydrate/**`） | shared, storage, memory |
+| memory | `src/host/memory/**`（含 `console/**`、`purge/**`、`rehydrate/**`） | shared, storage, memory |
 | prompt | `src/host/prompt/**` | shared, memory, prompt |
 | snapshot | `src/host/snapshot/**` | shared, storage, memory, snapshot |
 | distill | `src/host/distill/**` | shared, memory, distill |
@@ -77,13 +78,15 @@
 | app | `src/index.ts`、`src/host/app/**` | 以上全部 + app |
 | client | `src/client/**` | shared, client |
 
-硬约束（都在 `test/architecture.spec.ts`，共 5 条）：
+硬约束（都在 `test/architecture.spec.ts`，共 7 条）：
 
 1. **插件代码不得写宿主的 `storages/` 目录**（v0.3.4 幽灵 bug 的守卫，原有）。
 2. **分层依赖方向**：低层不得反向依赖高层；相对导入解析到 `.ts/.tsx/index.*` 后对照上表，违反即失败并列出路径。
 3. **无循环依赖**：按文件建图做三色 DFS，发现任何环立即失败并打印环路。
 4. **只有存储层与 doctor 可以碰 `node:sqlite`**：其它文件出现 `node:sqlite`（剥离注释后）即失败。
 5. **客户端不直接依赖 Node 内建模块**：`src/client/**` 不得 `import 'node:*'`。
+6. **HTTP handlers 不直接碰数据库、不内嵌 SQL**：`src/host/http/handlers/**` 不得调用 `deps.db()` / `ctx.db`，也不得出现 `SELECT` / `INSERT INTO` / `UPDATE ... SET` / `DELETE FROM` 等语句（守卫按区分大小写的 SQL 关键字匹配，业务函数名如 `updateSettings` 不会误报）。
+7. **HTTP handlers 只经 `memory/console/**` 访问业务**：handler 允许 import 的只有 `shared/`、`http/`、`memory/console/` 与支撑模块（`settings-overrides` / `doctor`）；不得绕过领域服务直接 import 存储、快照、蒸馏、提示词或其它 memory 模块。`http/console-context.ts` 是唯一把 `MemoriesApiDeps` 求值成 `ConsoleContext` 的适配点。
 
 > 新增顶层目录/文件时，如果 `zoneOf()` 没有归类，测试同样会失败——先去矩阵里给它一个身份，再写代码。
 
@@ -115,10 +118,11 @@
 | `session-policy.ts` | 会话策略（是否无痕等） |
 | `importer.ts`、`merge-agent.ts` | 导入、Agent 合并 |
 | `memory-tools.ts` | 给模型调用的记忆工具（只依赖本层与 shared） |
+| `console/**`（14 文件，约 1356 行） | **控制台领域服务**：`context.ts`（`ConsoleContext` 显式依赖契约：db、workspaceId/deviceId、配置读数与各可选回调）、`errors.ts`（`ConsoleError` + `consoleErrorOf`）、`audit.ts`（`auditId`）、`scope.ts`（`scopeOf`/`resolvePersonaIdOf`/`parseTraits`）、`persona.ts`（人格与规则卡片读写校验）、`memories.ts`（记忆卡列表/查询/改情绪/遗忘/编辑）、`quarantine.ts`（隔离区列表/解析/裁决）、`rules.ts`（规则读取/晋升/确认/拒绝/删除）、`skills.ts`、`user-profile.ts`、`identities.ts`、`session.ts`（会话策略与列表）、`state.ts`（`listAgents`/`bootstrapState`）、`purge.ts`。只依赖 shared、本层 store 类型与 `SqlDriver`，**不 import HTTP**。 |
 | `purge.ts`（41 行 barrel）→ `purge/{types,orchestrator,journal-cleanup,derived-state,host-logs,atomic-file}.ts` | 「彻底删除」编排：删库行、清 journal、清派生状态文件、清宿主日志、原子替换工具 |
 | `rehydrate/{state-read,persona-rehydrate,persona-identity-rehydrate,skill-rehydrate,user-profile-rehydrate}.ts` | 从数据根 JSON 文件回灌到 DB（供恢复流程使用） |
 
-> 历史：`rehydrate/*` 原在 `host/prompt/`，v0.6.18 迁到 `host/memory/rehydrate/`——它们做的是写库，属于 memory，不属于「渲染提示词」的 prompt 层。`host/prompt/` 现在只剩 `sections.ts`。
+> 历史：`rehydrate/*` 原在 `host/prompt/`，v0.6.18 迁到 `host/memory/rehydrate/`——它们做的是写库，属于 memory，不属于「渲染提示词」的 prompt 层。`host/prompt/` 现在只剩 `sections.ts`。v0.6.20 又把原先散在 HTTP handlers 里的 SQL 与校验下沉到 `memory/console/**`，`http/` 不再直接写 SQL。
 
 ### 4.4 prompt
 
@@ -135,7 +139,7 @@
 | 模块 | 职责 |
 |---|---|
 | `barrier.ts` | `RestoreBarrier`：启动恢复闸门（`cold → pulling → verifying → replaying → ready / degraded`），未 ready 拒绝写入 |
-| `engine.ts` | `SnapshotEngine`：capture（收集数据根文件）→ commit（`git add -A` + commit）→ rotate（保留 N 份、给旧快照打/删 tag）；本地回滚 `rollback()`。**899 行，未拆分**：内部状态机耦合紧，保留原样 |
+| `engine.ts` | `SnapshotEngine`：capture（收集数据根文件）→ commit（`git add -A` + commit）→ rotate（保留 N 份、给旧快照打/删 tag）；本地回滚 `rollback()`。**951 行，未拆分**：内部状态机耦合紧，保留原样。回滚不再删运行中的 `memory.db`，而是写延迟重置标记（见 §5.3）；标记未消费前拒绝新快照（`rollback-pending`） |
 | `restore.ts` | `RestoreEngine`：开机恢复 `restoreOnBoot()`、`retry()`、`verifyAndReplay()`（校验快照哈希、schema、重放 journal、回灌 JSON 状态、完整性检查） |
 | `replay-applier.ts` | `ReplayApplier`：逐条把 journal 记录应用到 DB（从 restore.ts 拆出，788 行） |
 | `git.ts`、`manifest.ts` | `ExecGitRunner` 与 manifest 读写 |
@@ -148,15 +152,16 @@
 
 ### 4.7 http（控制面）
 
-- `deps.ts`：**依赖契约** `MemoriesApiDeps`（接口返回体 `SettingsPayload`、`WebServerLike`、`ConnectionLike` 均在此）。
+- `deps.ts`：**依赖契约** `MemoriesApiDeps`（接口返回体 `SettingsPayload`、`WebServerLike`、`ConnectionLike` 均在此）。`WebServerLike.register` 的路由鉴权声明同时兼容两代宿主：`auth: 'required'`（DSH 0.4 读取）+ `policy: 'token-write'`（旧宿主读取）。
+- `console-context.ts`（约 31 行）：**唯一适配点**，`consoleContext(deps)` 把 `MemoriesApiDeps.db()` 求值一次、连同其它 accessor/回调装进 `ConsoleContext`；领域函数不 import HTTP，HTTP 只在这里接触依赖接口。
 - `router.ts`：`API_PREFIX = '/dsh/shared-memories'`；`ROUTES` 汇总各域 `RouteDefinition[]`（37 条）；`dispatch()`：
   1. 解析 URL/pathname/method；
-  2. 调宿主 `connection.requestRejection(req)` 做鉴权（403 保留 403，其余拒绝一律 401 `unauthorized`；**注意宿主 `webServer.register` 会忽略 route.policy，鉴权必须在 handler 前自己做**）；
+  2. 旧宿主兼容：若 `deps.connection.requestRejection` 还存在则调用（403 保留 403，其余 401 `unauthorized`）；DSH 0.4 已移除该方法，由宿主 `webServer` 按路由的 `auth: 'required'` 做鉴权（默认即 required）；
   3. `ROUTE_TABLE` 查 (method, path)，未命中 404；
-  4. 调 handler；异常经 `errors.ts` 的 `statusOf`/`describe` 统一映射；最外层 `registerRoutes` 兜底 500 `internal-error`。
-- `respond.ts`：`ok`/`sendJson`/`readJson`/`readBody`/`reqStr`/`str`/`num`/`auditId`；`errors.ts`：`ApiError`；`scope.ts`：作用域与人格 id 解析。
+  4. 调 handler；异常经 `errors.ts` 的 `statusOf`/`describe` 统一映射（含领域层 `ConsoleError` 的 status/code）；最外层 `registerRoutes` 兜底 500 `internal-error`。
+- `respond.ts`：`ok`/`sendJson`/`readJson`/`readBody`/`reqStr`/`str`/`num`（`auditId` 从 `memory/console/audit.ts` re-export）；`errors.ts`：`ApiError` 与原样保留的 HTTP 错误映射；`scope.ts`（8 行）：只剩对 `memory/console/scope.ts` 的兼容 re-export，零 SQL。
 - `routes.ts`（15 行）：**公共 barrel**，只导出 `WebServerLike, ConnectionLike, SettingsPayload, MemoriesApiDeps`（type）与 `API_PREFIX, registerRoutes, listAgents`。外部（`index.ts`/测试）只认这个路径。
-- `handlers/*`（17 个文件，按域分）：`state`、`doctor`、`restore`、`save`、`memories`、`snapshots`、`quarantine`、`rules`、`persona`、`identities`、`user-profile`、`skills`、`session`、`distill`、`purge`、`settings`、`importer`。每个域导出 `方法 / 路径 / 处理函数` 定义，handler 只做「解析参数 → 调 deps 里的服务 → 包 `{ok,data}`」；不改业务规则。
+- `handlers/*`（17 个文件，共约 705 行，按域分）：`state`、`doctor`、`restore`、`save`、`memories`、`snapshots`、`quarantine`、`rules`、`persona`、`identities`、`user-profile`、`skills`、`session`、`distill`、`purge`、`settings`、`importer`。每个域导出 `方法 / 路径 / 处理函数` 定义，handler 只做「解析参数/请求体 → `barrier.assertWritable`（需要时）→ 调 `consoleContext(deps)` + `memory/console/**` 领域函数（或 deps 里的基础服务）→ 包 `{ok,data}`」；不写 SQL、不做业务判断。
 - 既有端点清单（方法 + 路径）与原 if 链一一对应：`GET /state`、`GET /doctor`、`POST /restore/retry`、`POST /save`、`GET /memories`、`POST /emotion`、`POST /memory/forget`、`POST /memory/edit`、`GET /snapshots`、`POST /snapshots/pin`、`POST /snapshots/rollback`、`GET /quarantine`、`POST /quarantine/approve`、`POST /quarantine/destroy`、`GET /rules`、`POST /rules/promote|confirm|reject|delete`、`GET /persona`、`POST /persona`、`GET /identity`、`POST /identity`、`GET /user-profile`、`POST /user-profile`、`GET /skills`、`POST /skills`、`GET /session-policy`、`POST /session-policy`、`GET /sessions`、`GET /session-policies`、`POST /distill`、`GET /distill/job`、`POST /purge`、`POST /import`、`GET /settings`、`POST /settings`。
 
 ### 4.8 support 与 config
@@ -217,7 +222,7 @@ index.apply()
         void boot(host, runtime, config, barrier, warn, startIntervalTimer)   ← boot.ts（异步）
         return registerHostEffects(...)                                        ← events.ts
      })
-boot(): 开 memory.db → schema.migrate() → 身份回填 backfillPersonaIdentities
+boot(): applyPendingDerivedReset（有回滚标记才清派生库）→ 开 memory.db → schema.migrate() → 身份回填 backfillPersonaIdentities
         → new Journal → TemporalTree → PoisonGuard → ExecGitRunner / SnapshotEngine / RestoreEngine
         → Importer / PitfallStore / Consolidator / SkillRegistry / UserProfileStore /
           PersonaIdentityStore / SessionPolicyStore / mergeOrphanAgents / DistillService / DistillCursor
@@ -243,6 +248,8 @@ boot(): 开 memory.db → schema.migrate() → 身份回填 backfillPersonaIdent
 4. `#integrityCheck` → `markReady()`；
 5. 任一步失败 → `barrier.fail(code)` → 面板显示 degraded 横幅，`POST /restore/retry` 调 `RestoreEngine.retry()` 重新走一遍。
 
+**回滚的延迟重置**：`SnapshotEngine.rollback()` 在 Windows 上不能删运行中的 SQLite 文件（被当前进程锁住）。现在回滚提交 revert 后只写延迟重置标记，不碰派生库；标记存在时 `capture()` 抛 `rollback-pending`（手动/定时/关闭快照都拒绝，避免把旧状态再拍进去）。下次启动由 `boot.ts` 在打开数据库**之前**调 `applyPendingDerivedReset(root)`：只有存在标记才清理 `memory.db*` 派生文件，随后 `journal.readMerged()` 全量重放重建；没有标记时完全不碰已有派生库。
+
 ### 5.4 提示词
 
 - 事件 `registerHostEffects` 里通过 `systemPrompt` 注册 `shared-memories:persona-and-rules` 段，回调 `runtime.promptCache.get(agentId) ?? buildPrompt(runtime, config, agentId)`。
@@ -253,19 +260,20 @@ boot(): 开 memory.db → schema.migrate() → 身份回填 backfillPersonaIdent
 ### 5.5 HTTP 请求
 
 ```
-webServer（prefix '/dsh/shared-memories'，单条注册）
+webServer（prefix '/dsh/shared-memories'，单条注册；DSH 0.4 按路由 auth:'required' 鉴权，默认即要求登录态）
   → router.dispatch()
       1. URL 解析
-      2. deps.connection.requestRejection(req)（401/403，缺失则跳过）
-      3. ROUTE_TABLE[method][path] → handler(ctx)   ← handlers/*.ts
-      4. 异常 → errors.statusOf / describe → {ok:false,error:{code,message}}
+      2. 旧宿主兼容：deps.connection.requestRejection(req)（401/403；0.4 已无此方法则跳过）
+      3. ROUTE_TABLE[method][path] → handler(ctx)   ← handlers/*.ts（仅解析参数）
+      4. consoleContext(deps) → memory/console/** 领域函数（SQL/校验/审计都在领域层）
+      5. 异常 → errors.statusOf / describe → {ok:false,error:{code,message}}
 ```
 
 修改/新增接口的标准做法：
 
 1. 在 `src/host/http/handlers/<域>.ts` 里加 `{ method, path, handle }`（或新建域文件并加进 `router.ts` 的 `ROUTES`）；
-2. handler 只允许调用 `ctx.deps.*` 暴露的服务方法（契约在 `deps.ts`），需要新服务方法时：**先去对应领域层实现 → 在 app 的 `api-deps.ts` 接线 → 在 `deps.ts` 声明签名**；
-3. 错误用 `ApiError(code, message, status)`；需要注意写闸门的先 `deps.barrier.assertWritable('<reason>')`；
+2. handler 只做解析/闸门/包装，业务调用 `consoleContext(deps)` 得到的 `memory/console/**` 领域函数（或 `deps` 暴露的基础服务）；需要新服务方法时：**先到对应领域层实现（控制台业务放 `memory/console/<域>.ts`，需要 DB 访问就通过 `ConsoleContext.db: SqlDriver`）→ 必要时在 app 的 `api-deps.ts` 接线 → 在 `deps.ts` 声明签名**；
+3. 领域函数抛 `ConsoleError(code, message, status)`（由 `http/errors.ts` 映射）；HTTP 层自身错误用 `ApiError`；需要注意写闸门的先 `deps.barrier.assertWritable('<reason>')`；
 4. 新增/修改导出面时让 `routes.ts` barrel 保持不变或同步更新，测试只从 `routes.ts` 导入。
 
 ### 5.6 客户端
@@ -278,17 +286,18 @@ webServer（prefix '/dsh/shared-memories'，单条注册）
 |---|---|---|
 | 新数据表 / 字段 | `host/storage/schema.ts`（递增 `SCHEMA_VERSION` + 迁移块） | 其它任何地方执行 DDL |
 | 新的领域规则（合并、召回、衰减、清理） | `host/memory/` 对应模块或新文件 | http handler、app、client |
+| 控制台业务（列表 SQL、校验、裁决、编辑、规则/人格/画像读写） | `host/memory/console/<域>.ts`（显式依赖 `ConsoleContext`） | http handler 里写 SQL 或 if/else 业务 |
 | 新提示词段/文案 | `host/prompt/sections.ts` + `shared/persona-tone.ts` | client 里另写一份文案 |
 | 新设置项 | `host/settings-overrides.ts` 的 `SPECS` + `host/app/settings.ts` + `host/http/handlers/settings.ts`（+ client `settings.tsx`） | 只改 config 默认值而不接覆盖层 |
-| 新 HTTP 端点 | `host/http/handlers/<域>.ts` 导出路由定义，登记到 `router.ts`；deps 签名加到 `deps.ts`，实现接线在 `host/app/api-deps.ts` | 直接把业务逻辑写进 handler |
+| 新 HTTP 端点 | `host/http/handlers/<域>.ts` 导出路由定义（只解析 + 调用），登记到 `router.ts`；领域逻辑加到 `host/memory/console/<域>.ts`；deps 签名加到 `deps.ts`，实现接线在 `host/app/api-deps.ts` | 直接把 SQL 或业务逻辑写进 handler |
 | 新定时/事件行为 | `host/app/events.ts`（注册）或 `host/app/snapshot-coordinator.ts`（定时/快照） | 在 `index.ts` 里堆代码 |
 | 启动步骤 | `host/app/boot.ts` | 散落在 apply 里 |
 | 快照/回滚语义 | `host/snapshot/engine.ts`（改动谨慎，保持 `SnapshotResult` 兼容） | 在别处直接 `git commit` |
 | 回放 journal 新记录类型 | `host/snapshot/replay-applier.ts` + `shared/journal.ts` 的类型 | restore.ts 里再塞 if |
 | 新 UI 视图 | `src/client/` 视图组件（大视图按目录拆子组件） | 把新状态塞进模块级变量 |
-| 宿主接口适配 | `host/app/host-bridge.ts`（保持不反向依赖 app） | 在业务层里到处 `import` 宿主类型 |
+| 宿主接口适配 | `host/app/host-bridge.ts`（保持不反向依赖 app）；HTTP 控制面的依赖转接在 `host/http/console-context.ts` | 在业务层里到处 `import` 宿主类型 |
 
-**三条红线**：① 低层不 import 高层（`architecture.spec.ts` 检查）；② 业务判断不进 HTTP handler、不进 React 组件；③ 客户端不 import Node 内建模块、不访问磁盘。
+**三条红线**：① 低层不 import 高层（`architecture.spec.ts` 检查）；② 业务判断与 SQL 不进 HTTP handler（领域服务在 `memory/console/**`）、不进 React 组件；③ 客户端不 import Node 内建模块、不访问磁盘。
 
 ## 七、v0.6.18 重构前后规模
 
@@ -306,6 +315,18 @@ webServer（prefix '/dsh/shared-memories'，单条注册）
 | `src/host/snapshot/engine.ts` | 899 | 899（未动） | — |
 
 行为等价性验证：重构前后门禁 `npm run typecheck`（host + client）、`npm test`（230 条，新增 `architecture.spec.ts` 5 条守卫）、`npm run self-test`（56 条）、`npm run check:client`、`npm run build` 全部通过；HTTP 层另做了旧构建 vs 新构建 758 项请求/响应断言差分，客户端 `CONSOLE_CSS` 字节级一致（sha256 同）。
+
+### 7.1 v0.6.20 二轮解耦前后规模
+
+| 位置 | 之前 | 之后 | 去向 |
+|---|---:|---:|---|
+| `src/host/http/handlers/*`（17 文件） | 约 1880 行（含 SQL/校验/响应混合） | **705** 行（仅解析 + 调领域 + 响应） | — |
+| `src/host/http/**` 全部 | 约 1992 行 | 约 1274 行（7 文件 569 + handlers 705） | — |
+| `src/host/memory/console/**` | — | 新增 14 文件、1356 行 | 控制台领域服务（人格/记忆/隔离/规则/技能/画像/身份/会话/状态/彻底删除） |
+| `src/host/http/console-context.ts` | — | 新增 31 行（含注释） | `MemoriesApiDeps → ConsoleContext` 唯一适配点 |
+| `src/host/snapshot/engine.ts` | 899 行 | 951 行 | 回滚延迟重置与 `rollback-pending` 守卫（+52 行） |
+
+验证：`npm test` **252 / 252** 全通过（含新增 `test/console-domain.spec.ts` 8 条、`test/compat-dsh-0-4.spec.ts` 7 条、`test/rollback-reset.spec.ts` 2 条与 `test/architecture.spec.ts` 7 条守卫）；37 条路由/响应形状保持不变。
 
 ## 八、运维与排查速查
 

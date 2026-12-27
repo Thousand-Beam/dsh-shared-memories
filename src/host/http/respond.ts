@@ -4,14 +4,8 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ApiError } from './errors.js'
-
-/**
- * D-06：audit_id 主键不能只用毫秒时间戳——并发请求同毫秒会撞 PRIMARY KEY 抛异常，
- * 让读路由（GET /memories）里的审计写把整个请求打成 500。加一段随机尾缀消碰撞。
- */
-function auditId(now = Date.now()): string {
-  return `aud_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-}
+// auditId 已下沉到领域层（memory/console/audit.ts）；这里保留 re-export 兼容旧调用点。
+import { auditId } from '../memory/console/audit.js'
 
 function ok(data: unknown): { ok: true; data: unknown } {
   return { ok: true, data }

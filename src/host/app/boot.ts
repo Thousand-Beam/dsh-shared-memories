@@ -25,7 +25,7 @@ import { SkillRegistry } from '../memory/skill-registry.js'
 import { TemporalTree } from '../memory/timetree.js'
 import { UserProfileStore } from '../memory/user-profile.js'
 import type { RestoreBarrier } from '../snapshot/barrier.js'
-import { SnapshotEngine } from '../snapshot/engine.js'
+import { applyPendingDerivedReset, SnapshotEngine } from '../snapshot/engine.js'
 import { ExecGitRunner } from '../snapshot/git.js'
 import { RestoreEngine } from '../snapshot/restore.js'
 import { migrate, SCHEMA_VERSION } from '../storage/schema.js'
@@ -50,6 +50,11 @@ export async function boot(
   const workspaceId = runtime.workspaceId
   const deviceId = runtime.deviceId
   try {
+    // 上一次回退留下延迟清理标记时，必须在打开 SQLite 之前删除旧的派生库，否则
+    // 库仍带着回退点之后的记忆（Windows 运行中文件被锁，不能在 rollback 当场删）。
+    if (await applyPendingDerivedReset(root)) {
+      host.logger?.info?.('[shared-memories] 已按回退标记清理派生库，正在从 journal 重放到回退点')
+    }
     const db = await openSqliteDriver(join(root, 'memory.db'))
     runtime.db = db
     migrate(db, SCHEMA_VERSION)

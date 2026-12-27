@@ -46,6 +46,8 @@ export interface MemoryToolDeps {
   /** 无痕闸门：会话为无痕时，写类工具（remember/forget）一律拒写；缺省则不拦（兼容老路径）。 */
   readonly isEphemeral?: (sessionId: string) => boolean
   readonly onWarn: (message: string) => void
+  /** 成功写入或忘记一条记忆后通知宿主刷新提示词缓存；失败不影响工具结果。 */
+  readonly onChanged?: () => void
 }
 
 const KINDS: readonly MemoryKind[] = ['fact', 'preference', 'decision', 'pitfall', 'persona', 'episode']
@@ -101,6 +103,14 @@ export function registerMemoryTools(
     const sessionId = exec?.agent?.session?.id
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
     return { workspaceId: deps.workspaceId, agentId: deps.personaOf(sessionId), deviceId: deps.deviceId }
+  }
+
+  const notifyChanged = (): void => {
+    try {
+      deps.onChanged?.()
+    } catch (error) {
+      deps.onWarn(`提示词缓存刷新通知失败：${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** 无痕会话的写类工具一律拒写：无痕的承诺是「这段对话什么都不留」，不能靠模型自觉。 */
@@ -215,7 +225,7 @@ export function registerMemoryTools(
             }
           }
         }
-        return JSON.stringify({
+        const result = JSON.stringify({
           ok: true,
           entity_id: opened.entity.entity_id,
           kind,
@@ -223,6 +233,8 @@ export function registerMemoryTools(
           reinforced: opened.deduped,
           pitfall,
         })
+        notifyChanged()
+        return result
       } catch (error) {
         deps.onWarn(`memory_remember 失败：${error instanceof Error ? error.message : String(error)}`)
         return JSON.stringify({ ok: false, error: 'write failed' })
@@ -272,6 +284,7 @@ export function registerMemoryTools(
           `UPDATE memory_entity SET status = 'forgotten', updated_at = ? WHERE entity_id = ? AND workspace_id = ? AND agent_id = ?`,
           [Date.now(), entityId, scope.workspaceId, scope.agentId],
         )
+        notifyChanged()
         return JSON.stringify({ ok: true, forgotten: true })
       } catch (error) {
         deps.onWarn(`memory_forget 失败：${error instanceof Error ? error.message : String(error)}`)

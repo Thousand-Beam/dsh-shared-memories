@@ -1,5 +1,38 @@
 # 更新日志
 
+## 0.6.20 — 2026-12-27
+
+### 适配 · DeepSeek Harness 0.4.0-rc.1
+
+- **安装清单**：`package.json` 顶层 `engines.dsh`、`dsh.engines.dsh`、`peerDependencies["@deepseek-ai/dsh"]`、`awesome-dsh-plugin.yml` 统一为 `>=0.4.0-rc.1 <0.5.0`，宿主不再报 `incompatible-version`。
+- **蒸馏走 0.4 的 LLM 协议**：`host-bridge.ts` 的 `makeComplete` 改为 `provider/model/system/messages`（消息体为 0.4 的 content blocks），默认模型取 `agentDefaultModel.currentSelection()`；只拼 `text-delta` 正文；`finish` 为 `error` / `aborted` 时抛错，不再把半截输出当结果。
+- **消息提取**：`eventsToTurns` 读取 0.4 的 `system/message`、`developer/message` 嵌套 `data.message`，用户/助手消息保持兼容。
+- **归档事件**：自动蒸馏优先监听 `workspace/session-archived`（`{sessionId}`），旧宿主回退 `workspace/session-stop`（0.4 已改为 `{sessionIds: [...]}`）；删除会话不再误触发，事件之间去重。
+- **工作区解绑**：`detachSessionFromWorkspaces` 先调 0.4 顶层 `workspaceRegistry.unarchiveSession(sessionId)` 再逐工作区 detach。
+- **Web 控制面**：路由同时声明 `auth: 'required'`（0.4）与 `policy: 'token-write'`（旧宿主）；旧宿主仍走 `connection.requestRejection`，0.4 由宿主 `webServer` 强制登录态。
+- **客户端**：`src/client/index.ts` 的 `inject` 补 `sessions`，面板在 0.4 下不再卡初始化，能跟随当前会话/Agent 切换。
+- **其它对齐**：`POST /rules/confirm` 返回 `RuleItem` DTO；记忆工具写入后通过 `onChanged → refreshPrompts` 立即重建提示词缓存；记忆工具参数形状保持不变。
+- 真机在真实 DSH 0.4.0-rc.1（隔离 profile）上跑通全部面板与主要功能，详见 [docs/release-v0.6.20.md](docs/release-v0.6.20.md)。
+
+### 修复 · Windows 回滚后派生库被锁、重启异常
+
+- `SnapshotEngine.rollback()` 不再在运行中删除被 SQLite 锁住的 `memory.db*`，改为写延迟重置标记；revert 提交后旧派生库暂时保留。
+- 标记未消费前拒绝一切新快照（`rollback-pending`），避免旧状态被再次拍进快照。
+- 启动时在打开数据库之前由 `applyPendingDerivedReset(root)` 清理派生文件（仅当标记存在），再由完整 journal 全量重放重建；无标记时绝不碰已有派生库。
+- 回滚接口提示改为「下次重启自动清理并重建，重启前暂停新快照」。
+
+### 重构 · 第二轮分层解耦
+
+- 新增 `src/host/memory/console/**`（14 文件）：控制台的读/写 SQL、校验与错误语义从 HTTP 层下沉到领域服务——`persona`、`memories`、`quarantine`、`rules`、`skills`、`user-profile`、`identities`、`session`、`state`、`purge`，共享显式依赖 `ConsoleContext`。
+- `src/host/http/handlers/**`（17 文件）只保留解析请求、写闸门、调用领域函数与包装响应；新增 `src/host/http/console-context.ts` 作为 `MemoriesApiDeps → ConsoleContext` 唯一适配点。37 条路由、状态码、错误码、响应形状不变。
+- `test/architecture.spec.ts` 新增 2 条守卫（共 7 条）：handlers 不得直接 `deps.db()` / 写 SQL；handlers 只能经 `memory/console/**` 访问业务，不得直接 import 其它下层模块。`docs/ARCHITECTURE.md` 同步更新到 v0.6.20。
+
+### 测试
+
+- 新增 `test/compat-dsh-0-4.spec.ts`（7 条：LLM 请求/终止块/错误、嵌套消息、归档事件与解绑、Web 路由双版本鉴权、安装清单范围）。
+- 新增 `test/rollback-reset.spec.ts`（2 条）、`test/console-domain.spec.ts`（8 条）、架构守卫 +2 条。
+- `npm test` **252 / 252**、`npm run self-test` 56 / 56、`npm run typecheck`、`npm run build`、`npm run check:client`、`npm run preview:build` 全通过。
+
 ## 0.6.19 — 2026-12-26
 
 ### 修复 · 防投毒不再误拦插件自己的工程笔记

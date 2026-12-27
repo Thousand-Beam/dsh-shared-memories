@@ -140,6 +140,46 @@ const EXCLUDED_DIRS = new Set([
 ])
 const EXCLUDED_FILES = /^(memory\.db|memory\.db-wal|memory\.db-shm|.*\.log)$/
 
+/**
+ * 回退后派生库（memory.db）的延迟清理标记。
+ *
+ * Windows 上运行中的 SQLite 文件被进程锁住，rollback() 当场 rm 会抛 EBUSY，
+ * 让接口 500 且派生库留在旧状态。改为先落这个标记，下次 boot **开库之前**
+ * 清理三件套（db / wal / shm），随后由 journal 全量重放重建到回退点。
+ * 标记还在时不允许再拍新快照，避免关机快照把内存里的旧库状态又写回工作区。
+ */
+export const DERIVED_RESET_MARKER = '.derived-reset-pending'
+
+/** 读取标记是否存在（不存在 = false；其它 I/O 错误照常抛）。 */
+export async function hasPendingDerivedReset(root: string): Promise<boolean> {
+  try {
+    await stat(join(root, DERIVED_RESET_MARKER))
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** 写入延迟清理标记；rollback 成功后调用。 */
+export async function markPendingDerivedReset(root: string): Promise<void> {
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, DERIVED_RESET_MARKER), `${new Date().toISOString()}\n`, 'utf8')
+}
+
+/**
+ * 启动早期（尚未打开 SQLite 时）消费标记：删除派生库三件套后再移除标记。
+ * 返回 true 表示确实执行了一次回退清库；没有标记返回 false。
+ */
+export async function applyPendingDerivedReset(root: string): Promise<boolean> {
+  if (!(await hasPendingDerivedReset(root))) return false
+  for (const name of ['memory.db', 'memory.db-wal', 'memory.db-shm']) {
+    await rm(join(root, name), { force: true })
+  }
+  await rm(join(root, DERIVED_RESET_MARKER), { force: true })
+  return true
+}
+
 export class SnapshotEngine {
   readonly #root: string
   readonly #deviceId: string
@@ -182,6 +222,12 @@ export class SnapshotEngine {
    * 不碰 git，不产生历史——所以可以在定时器里高频调用而不脏历史。
    */
   async capture(trigger: SnapshotTrigger): Promise<SnapshotManifest> {
+    if (await hasPendingDerivedReset(this.#root)) {
+      throw new SnapshotError(
+        'rollback-pending',
+        '已回退到历史快照，派生库将在下次启动时清理并重建；重启生效前不再拍新快照',
+      )
+    }
     const at = this.#clock()
     const snapshotId = await this.#uniqueSnapshotId(at)
     const state = await this.#materializeState()
@@ -289,7 +335,10 @@ export class SnapshotEngine {
     })
     assertGitOk(tagged, ['tag', tag], 'git-tag-failed')
 
-    return { commit: sha, tag, manifest: finalManifest }
+    // commit hash 无法包含在它自己的树里（自引用），所以提交内的 manifest.json 只能存
+    // amend 之前那次临时提交的 sha。对外返回的 manifest 统一带上最终 commit/tag 指向的 sha，
+    // 让调用方看到的 `manifest.commit` 永远等于 `commit`。
+    return { commit: sha, tag, manifest: { ...finalManifest, commit: sha } }
   }
 
   async #stageLocal(): Promise<void> {
@@ -399,13 +448,22 @@ export class SnapshotEngine {
           files: manifest.totals.files,
           bytes: manifest.totals.bytes,
           pinned: pinned.has(manifest.snapshotId),
-          commit: manifest.commit,
+          // 清单是 amend 之前写入的，里面的 commit 只是临时 sha；以标签实际指向的提交为准，
+          // 否则时间轴/接口展示的 commit 与 git 里可 checkout 的真实提交永远对不上。
+          commit: await this.#actualCommitOf(manifest.snapshotId, manifest.commit ?? ''),
         })
       } catch (error) {
         this.#onWarn(`快照清单不可读（${id}）：${error instanceof Error ? error.message : String(error)}`)
       }
     }
     return out.sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /** 解析快照标签实际指向的 commit；标签缺失或损坏时退回清单里的记录值。 */
+  async #actualCommitOf(snapshotId: string, fallback: string): Promise<string> {
+    const ref = await this.#git.run(['rev-parse', '--verify', '--quiet', `refs/tags/snap/${snapshotId}^{commit}`])
+    const actual = ref.stdout.trim()
+    return ref.code === 0 && actual.length > 0 ? actual : fallback
   }
 
   /** Pin / 取消 Pin。 */
@@ -443,20 +501,14 @@ export class SnapshotEngine {
     )
     assertGitOk(commit, ['commit', '-m', 'rollback'], 'git-commit-failed')
     // memory.db 是 gitignore 的派生数据，`git checkout tag -- .` 不会回退它。若保留旧库，
-    // 下次冷启动用回退后的旧 journal 增量重放时，tag 之后新增的记忆不会被清掉（回退假成功），
-    // 且库与 journal 不一致可能触发 snapshot-corrupt 锁死只读（评价四 P0-4）。删掉强制全量重放。
-    await this.#dropDerivedDb()
+    // 下次冷启动从旧库继续用，tag 之后新增的记忆不会被清掉（回退假成功）。
+    // 但运行中的 SQLite 在 Windows 上被锁住，不能当场 unlink（实测 EBUSY）；改落延迟标记，
+    // 由下次 boot 开库前 applyPendingDerivedReset() 清掉三件套并全量重放。
+    await markPendingDerivedReset(this.#root)
     const head = await this.#git.run(['rev-parse', 'HEAD'])
     assertGitOk(head, ['rev-parse', 'HEAD'], 'git-rev-parse-failed')
 
     return { commit: head.stdout.trim() }
-  }
-
-  /** 删除派生库文件（memory.db 及 WAL），让下次冷启动从 journal 全量重放。 */
-  async #dropDerivedDb(): Promise<void> {
-    for (const name of ['memory.db', 'memory.db-wal', 'memory.db-shm']) {
-      await rm(join(this.#root, name), { force: true })
-    }
   }
 
   /**

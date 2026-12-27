@@ -44,11 +44,12 @@ async function handleSnapshotRollback({ req, res, deps }: RequestContext): Promi
   const body = await readJson(req)
   const snapshotId = reqStr(body, 'snapshotId')
   const rolled = await deps.snapshots()?.rollback(snapshotId)
-  // 诚实告知：派生库已被删（强制下次冷启动全量重放），当前进程重启前仍使用内存里的旧库。
+  // 诚实告知：回退已经落盘，派生库的清理标记也已写下；下次启动开库前会删库并全量重放。
+  // 当前进程重启前仍使用内存里的旧库，这期间不再允许拍新快照（防止旧状态被写回）。
   return sendJson(res, 200, ok({
     snapshotId,
     commit: rolled?.commit ?? '',
-    note: '工作树已回退并生成 revert 提交；派生库（memory.db）已清空，重启插件后从 journal 全量重建到回退点（重启前当前进程仍展示回退前的数据）。',
+    note: '工作树已回退并生成 revert 提交；重启 DSH 后会自动清理派生库并从 journal 全量重建到回退点（重启前当前进程仍展示回退前的数据，且暂停新快照）。',
   }))
 }
 
