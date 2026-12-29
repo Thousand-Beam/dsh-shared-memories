@@ -21,6 +21,7 @@ import { shortCode, workspaceLabel } from './format.js'
 import { HistoryView } from './history.js'
 import { MemoryView } from './memory-list.js'
 import { RulesView } from './rules.js'
+import { SkillsView } from './skills/skills-view.js'
 import { SettingsView } from './settings.js'
 import { MemoryToolbar } from './session-tools.js'
 import { CardSkeleton, PhaseBanner, StatusDot, Toast } from './ui.js'
@@ -311,6 +312,7 @@ function Panel(): ReactNode {
           {state.view === 'memory' ? <MemoryView /> : null}
           {state.view === 'snapshots' ? <HistoryView /> : null}
           {state.view === 'rules' ? <RulesView /> : null}
+          {state.view === 'skills' ? <SkillsView /> : null}
           {state.view === 'quarantine' ? <QuarantineView /> : null}
           {state.view === 'overview' ? <OverviewView /> : null}
           {state.view === 'settings' ? <SettingsView /> : null}

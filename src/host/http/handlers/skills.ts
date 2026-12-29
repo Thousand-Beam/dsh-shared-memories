@@ -4,14 +4,14 @@
  * HTTP 层只做请求解析、可写屏障与响应；绑定读写与校验在 memory/console/skills.ts。
  */
 
-import { readSkills, writeSkills } from '../../memory/console/skills.js'
+import { readSkillsView, writeSkills } from '../../memory/console/skills.js'
 import { consoleContext } from '../console-context.js'
 import type { RequestContext, RouteDefinition } from '../deps.js'
 import { ok, readJson, sendJson, str } from '../respond.js'
 
-function handleReadSkills({ res, deps, url }: RequestContext): void {
+async function handleReadSkills({ res, deps, url }: RequestContext): Promise<void> {
   const agentId = url.searchParams.get('agentId') ?? 'default'
-  return sendJson(res, 200, ok(readSkills(consoleContext(deps), agentId)))
+  return sendJson(res, 200, ok(await readSkillsView(consoleContext(deps), agentId)))
 }
 
 async function handleWriteSkills({ req, res, deps }: RequestContext): Promise<void> {

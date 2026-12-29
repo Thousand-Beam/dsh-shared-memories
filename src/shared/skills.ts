@@ -114,6 +114,36 @@ export function renderSkillLines(bindings: readonly SkillBinding[], limit = 12):
   return lines
 }
 
+/** 预览与真实注入共用的绑定格式（disabled 输出 · 已停用，启用项省略后缀）。 */
+export interface RenderableSkillBinding {
+  readonly skillId: string
+  readonly version?: string
+  readonly enabled: boolean
+}
+
+/**
+ * System Prompt 里技能段的单一来源。
+ *
+ * host 的 buildPrompt 与客户端的人格预览都调用它，避免「预览写着已启用、
+ * 实际注入却是停用」这类两处各写一遍造成的漂移。顺序与 `renderSkillLines`
+ * 保持一致：启用的在前，同组按 id 排序。
+ */
+export function renderBoundSkillLines(
+  bindings: readonly RenderableSkillBinding[],
+  limit = 12,
+): string[] {
+  if (bindings.length === 0) return []
+  const shown = [...bindings].sort((a, b) => Number(b.enabled) - Number(a.enabled)).slice(0, limit)
+  const lines = shown.map((binding) => {
+    const version = binding.version ? ` ${binding.version}` : ''
+    return `- \`${binding.skillId}\`${version}${binding.enabled ? '' : ' · 已停用'}`
+  })
+  if (bindings.length > shown.length) {
+    lines.push(`- （另有 ${bindings.length - shown.length} 个技能未列出）`)
+  }
+  return lines
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

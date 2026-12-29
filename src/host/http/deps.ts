@@ -22,6 +22,7 @@ import type { PurgeResult } from '../memory/purge.js'
 import type { ChatTurn } from '../distill/chunker.js'
 import type { DoctorReport } from '../doctor.js'
 import type { PersonaDoc } from '../../shared/console-api.js'
+import type { SkillsCatalogSource } from '../memory/console/context.js'
 
 /** webServer 服务的最小面（真实实现由宿主提供）。 */
 export interface WebServerLike {
@@ -145,6 +146,11 @@ export interface MemoriesApiDeps {
    * `skill.bind` 写进事件日志，技能变更才能在不打快照的情况下也跟着漫游。
    */
   skills?(): SkillRegistry | undefined
+  /**
+   * 宿主已安装技能库（只读目录，不是本插件的绑定表）。
+   * 缺失时 GET /skills 仍返回绑定，只是 catalog.available=false。
+   */
+  skillsCatalog?(): SkillsCatalogSource | undefined
   /**
    * 用户画像仓库（带 journal 的那一个）。
    *

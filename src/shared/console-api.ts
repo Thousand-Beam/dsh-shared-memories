@@ -66,6 +66,32 @@ export interface SkillsBundle {
 }
 
 /**
+ * 宿主已安装技能库里的一条摘要（不包含技能正文）。
+ *
+ * 技能的正文由宿主自己的 skill 工具按需加载；控制台只拿元数据做选择器，
+ * 不把技能复制进 `agent_skill`，也不把绝对路径发给浏览器。
+ */
+export interface InstalledSkillDto {
+  skillId: string
+  description: string
+  source: string
+  whenToUse: string
+  modelInvocable: boolean
+  userInvocable: boolean
+}
+
+/** 已安装技能库的读取结果；`available=false` = 当前宿主没有可用的技能服务。 */
+export interface SkillsCatalogDto {
+  available: boolean
+  items: InstalledSkillDto[]
+}
+
+/** GET /skills：本 Agent 的绑定 + 当前设备已安装的技能库。 */
+export interface SkillsViewDto extends SkillsBundle {
+  catalog: SkillsCatalogDto
+}
+
+/**
  * 用户画像 DTO。
  *
  * 带一个算好的 `address`：有效称呼（preferredAddress 优先，否则 displayName）。

@@ -27,6 +27,9 @@ export function consoleContext(deps: MemoriesApiDeps): ConsoleContext {
     fixEmotion: deps.fixEmotion?.bind(deps),
     pitfalls: deps.pitfalls?.bind(deps),
     skills: deps.skills?.bind(deps),
+    skillsCatalog: deps.skillsCatalog?.bind(deps),
+    // 旧装配/单测桩可能只带 snapshot 与 isolation，不该因为新增字段整页 500。
+    workspaceRoot: deps.config.repo?.workspaceRoot ?? '',
     userProfile: deps.userProfile?.bind(deps),
     identity: deps.identity?.bind(deps),
     policies: deps.policies?.bind(deps),

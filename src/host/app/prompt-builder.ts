@@ -9,7 +9,7 @@ import type { PersonaIdentity } from '../../shared/persona-identity.js'
 import { normalizeRuleCards } from '../../shared/persona-tone.js'
 import { isSafeScopeToken, type Scope } from '../../shared/scope.js'
 import type { SkillBinding } from '../../shared/skills.js'
-import { normalizeBindings } from '../../shared/skills.js'
+import { normalizeBindings, renderBoundSkillLines } from '../../shared/skills.js'
 import { profileAddress, type UserProfile } from '../../shared/user-profile.js'
 import { readSkillBindings } from '../memory/skill-registry.js'
 import { PersonaIdentityStore } from '../memory/persona-identity.js'
@@ -356,10 +356,7 @@ export function buildPrompt(runtime: Runtime, config: SharedConfig, agentId: str
   if (skills.length > 0) {
     lines.push('')
     lines.push('### 这个 Agent 当前挂载的技能')
-    for (const skill of skills) {
-      const version = skill.version ? ` ${skill.version}` : ''
-      lines.push(`- \`${skill.skillId}\`${version}${skill.enabled ? '' : ' · 已停用'}`)
-    }
+    lines.push(...renderBoundSkillLines(skills))
   }
   if (rules.length > 0) {
     lines.push('')

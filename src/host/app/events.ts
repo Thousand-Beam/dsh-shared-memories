@@ -26,6 +26,7 @@ import {
   trackPresence,
 } from './prompt-builder.js'
 import type { Runtime } from './runtime.js'
+import type { SkillsCatalogSource } from '../memory/console/context.js'
 import type { SettingsController } from './settings.js'
 import type { SnapshotCoordinator } from './snapshot-coordinator.js'
 
@@ -77,6 +78,21 @@ export function registerHostEffects(host: SharedHost, ctx: HostEffectsContext): 
     } catch {
       /* 服务缺失时宿主可能直接抛，忽略 */
     }
+  }
+
+  // skills 是可选服务：拿不到已安装技能目录时只是选择器降级为空，既有绑定仍可用。
+  if (typeof host.inject === 'function') {
+    try {
+      host.inject(['skills'], (skillsCtx) => {
+        const svc = lookupService(skillsCtx as SharedHost, 'skills') as SkillsCatalogSource | undefined
+        runtime.skillsCatalog = svc && typeof svc.list === 'function' ? svc : undefined
+      })
+    } catch {
+      /* 服务缺失或注入失败：目录保持不可用 */
+    }
+  } else {
+    const svc = lookupService(host, 'skills') as SkillsCatalogSource | undefined
+    runtime.skillsCatalog = svc && typeof svc.list === 'function' ? svc : undefined
   }
 
   // webServer 是可选服务：宿主就绪后再注册接口（局部注入，不因缺服务拖垮插件加载）。

@@ -67,6 +67,14 @@ export interface FixEmotionInput {
   agentId?: string
 }
 
+/**
+ * 宿主技能库的最小读取面（DSH 0.4 的 `ctx.skills.list`）。
+ * 只依赖 list，技能正文由宿主自己的工具按需加载；测试与预览可以注入假的实现。
+ */
+export interface SkillsCatalogSource {
+  list?(options?: { cwd?: string }): Promise<readonly unknown[]>
+}
+
 export interface ConsoleContext {
   readonly db: SqlDriver | undefined
   readonly workspaceId: string
@@ -87,6 +95,10 @@ export interface ConsoleContext {
   readonly fixEmotion?: (input: FixEmotionInput) => Promise<{ versionId: string; changed: boolean }>
   readonly pitfalls?: () => PitfallStore | undefined
   readonly skills?: () => SkillRegistry | undefined
+  /** 宿主已安装技能库的查询入口（不是本插件的绑定表）。 */
+  readonly skillsCatalog?: () => SkillsCatalogSource | undefined
+  /** 当前工作区根目录：解析 project 级已安装技能时传给宿主。 */
+  readonly workspaceRoot?: string
   readonly userProfile?: () => UserProfileStore | undefined
   readonly identity?: () => PersonaIdentityStore | undefined
   readonly policies?: () => SessionPolicyStore | undefined

@@ -1,7 +1,7 @@
 /**
  * dsh-shared-memories — 面板导航项与线稿图标（client/panel/nav.tsx）
  * ---------------------------------------------------------------------------
- * 侧栏与窄屏导航共用的 NAV 清单，以及六个 16×16 的线稿图标。
+ * 侧栏与窄屏导航共用的 NAV 清单，以及七个 16×16 的线稿图标。
  */
 
 import { createElement, type ReactNode } from 'react'
@@ -13,6 +13,7 @@ export const NAV: ReadonlyArray<NavItem> = [
   { key: 'memory', label: '记忆总览', hint: '查看、搜索与筛选这个 Agent 记住的事' },
   { key: 'snapshots', label: '快照时间轴', hint: '找回旧版本、钉住不想被清理的存档' },
   { key: 'rules', label: '规则与人格', hint: '编辑人格，把踩坑逐级升格成规则' },
+  { key: 'skills', label: '技能', hint: '给这个 Agent 绑定技能，管理启用状态与提示词注入' },
   { key: 'quarantine', label: '隔离区', hint: '处理被拦下的可疑记忆' },
   { key: 'overview', label: '全局总览', hint: '看每个 Agent 的人格与记忆规模' },
   { key: 'settings', label: '设置', hint: '快照间隔、保留数量、整理周期与全局检索' },
@@ -21,7 +22,7 @@ export const NAV: ReadonlyArray<NavItem> = [
 /**
  * 侧栏图标：线稿、16×16、`currentColor`。
  *
- * 一套六个，共用同一条笔画语言：24 格画板、四周留 3 格呼吸、1.6 线宽、
+ * 一套七个，共用同一条笔画语言：24 格画板、四周留 3 格呼吸、1.6 线宽、
  * 圆角端点、只在「关节点」上填实心小圆。前一版的问题是密度不均
  * （盾牌里塞感叹号、三层叠片糊成一团），16px 下糊成墨点；这一版每个图标
  * 最多两条主笔画，缩到 16px 仍然认得出。
@@ -79,6 +80,17 @@ export function NavGlyph(props: { kind: ViewKey }): ReactNode {
       common,
       createElement('rect', { x: 4.5, y: 4.5, width: 15, height: 15, rx: 4 }),
       createElement('path', { d: 'M8.6 15.4 15.4 8.6' }),
+    )
+  }
+  if (props.kind === 'skills') {
+    // 技能：一颗四角星 + 一个小闪光——「被点亮的能力」，与规则的清单、设置的双滑杆都区分得开。
+    return createElement(
+      'svg',
+      common,
+      createElement('path', {
+        d: 'M10.5 4.5c.72 4.2 2.7 6.18 6.9 6.9-4.2.72-6.18 2.7-6.9 6.9-.72-4.2-2.7-6.18-6.9-6.9 4.2-.72 6.18-2.7 6.9-6.9Z',
+      }),
+      createElement('path', { d: 'M18.2 15.2v3.6M16.4 17h3.6' }),
     )
   }
   if (props.kind === 'settings') {

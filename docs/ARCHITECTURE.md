@@ -1,6 +1,6 @@
 # dsh-shared-memories 架构与分层
 
-> 适用版本：v0.6.20 起。这份文档回答三个问题：**东西都在哪、谁可以依赖谁、新功能该放哪。**
+> 适用版本：v0.6.21 起。这份文档回答三个问题：**东西都在哪、谁可以依赖谁、新功能该放哪。**
 > 约束不是口头约定，`test/architecture.spec.ts` 会逐条检查，违反了 `npm test` 直接红。
 
 ## 一、一句话
@@ -197,14 +197,15 @@ app 内的依赖方向：`host-bridge`（无）← `runtime`/`settings`/`snapsho
 
 ### 4.11 client（浏览器 bundle，不 import `node:*`）
 
-入口 `src/client/index.ts` 注册面板；`api.ts` 是唯一网络层（`request()` 抛 `ApiFailure extends Error`，带 `code`/`message`/`data`）；`state.ts` 是 store；`styles.ts` 只负责把 `styles/*` 的 8 段 CSS 按顺序拼成 `CONSOLE_CSS`（`installConsoleStyles`）。
+入口 `src/client/index.ts` 注册面板；`api.ts` 是唯一网络层（`request()` 抛 `ApiFailure extends Error`，带 `code`/`message`/`data`）；`state.ts` 是 store；`styles.ts` 只负责把 `styles/*` 的 9 段 CSS 按顺序拼成 `CONSOLE_CSS`（`installConsoleStyles`）。
 
 | 目录 | 内容 |
 |---|---|
 | `client/rules/`（5） | `rules.tsx` 保留 `RulesView` 与全部状态/副作用/API 调用；`persona-card.tsx`、`persona-dialog.tsx`、`prompt-preview.tsx`（`PersonaPrompt`/`renderPersonaMarkdown`）、`rule-card-picker.tsx`、`rule-cards.tsx` |
+| `client/skills/`（3） | `skills-view.tsx`（独立顶层「技能」页：库连接状态、指标、已绑定卡片、启停/移除/添加）、`skill-picker.tsx`（从 DSH 已安装技能库选择并绑定）、`skill-meta.ts`（来源标签与卡片元数据） |
 | `client/panel/`（5） | `panel.tsx` 保留 `createPanel`/`Panel`/`PanelSkeleton`；`nav.tsx`、`agent-switcher.tsx`、`overview-view.tsx`、`panel-booting.tsx`、`quarantine-view.tsx` |
 | `client/memory/`（7） | `memory-list.tsx` 保留 `MemoryView`；`grouping.ts`、`palette.ts`、`memory-overview.tsx`、`memory-filters.tsx`、`memory-card.tsx`、`emotion-dialog.tsx`、`edit-text-dialog.tsx` |
-| `client/styles/`（8） | `tokens.ts`、`layout-controls.ts`、`states-overlays.ts`、`menus-feedback.ts`、`session-animation.ts`、`host-shell.ts`、`typography-settings.ts`、`prompt-cards.ts` |
+| `client/styles/`（9） | `tokens.ts`、`layout-controls.ts`、`states-overlays.ts`、`menus-feedback.ts`、`session-animation.ts`、`host-shell.ts`、`typography-settings.ts`、`prompt-cards.ts`、`skills-page.ts` |
 
 CSS 段的约束：段内是纯静态模板字符串（不含反引号、`${`、反斜杠）；改样式请直接改对应段文件，顺序在 `styles.ts` 固定。
 
@@ -278,7 +279,7 @@ webServer（prefix '/dsh/shared-memories'，单条注册；DSH 0.4 按路由 aut
 
 ### 5.6 客户端
 
-`state.ts`（store：视图、Agent、筛选、toast）→ `panel.tsx`/`memory-list.tsx`/`rules.tsx`/`settings.tsx` 等视图组件 → 子组件在各自子目录；网络统一经 `api.ts`；样式来自 `CONSOLE_CSS`。**客户端只能 import `src/shared/**` 与 `src/client/**`。**
+`state.ts`（store：视图、Agent、筛选、toast）→ `panel.tsx`/`memory-list.tsx`/`rules.tsx`/`skills/skills-view.tsx`/`settings.tsx` 等视图组件 → 子组件在各自子目录；网络统一经 `api.ts`；样式来自 `CONSOLE_CSS`。**客户端只能 import `src/shared/**` 与 `src/client/**`。**
 
 ## 六、新功能放哪：决策表
 
@@ -310,7 +311,7 @@ webServer（prefix '/dsh/shared-memories'，单条注册；DSH 0.4 按路由 aut
 | `src/client/rules.tsx` | 920 | **350** | `src/client/rules/`（5 文件 682 行） |
 | `src/client/panel.tsx` | 870 | **340** | `src/client/panel/`（5 文件 592 行） |
 | `src/client/memory-list.tsx` | 821 | **313** | `src/client/memory/`（7 文件 614 行） |
-| `src/client/styles.ts` | 1920 | **62** | `src/client/styles/`（8 文件 1919 行） |
+| `src/client/styles.ts` | 1920 | **62** | `src/client/styles/`（v0.6.18 时 8 文件 1919 行；v0.6.21 增 `skills-page.ts`，9 文件） |
 | `src/host/prompt/*-rehydrate.ts` 等 5 文件 | — | — | `src/host/memory/rehydrate/`（5 文件 610 行） |
 | `src/host/snapshot/engine.ts` | 899 | 899（未动） | — |
 

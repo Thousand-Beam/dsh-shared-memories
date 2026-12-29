@@ -20,6 +20,9 @@ import type {
   QuarantineItem,
   SnapshotNode,
   PersonaDoc,
+  InstalledSkillDto,
+  SkillBindingDto,
+  SkillsBundle,
   RulesBundle,
   RestorePhase,
   RuleStage,
@@ -318,6 +321,41 @@ const rules: RulesBundle = {
   ],
 }
 
+const skillCatalog: InstalledSkillDto[] = [
+  {
+    skillId: 'dsh-doc',
+    description: '查询 DeepSeek Harness 本身的事实、插件接口与升级指南。',
+    source: 'bundled',
+    whenToUse: '需要确认 DSH 或 Cordis API 行为时。',
+    modelInvocable: true,
+    userInvocable: true,
+  },
+  {
+    skillId: 'office',
+    description: '创建、读取、编辑并校验 Word、PowerPoint 和 Excel 文件。',
+    source: 'bundled',
+    whenToUse: '需要交付 Office 文档或表格时。',
+    modelInvocable: true,
+    userInvocable: true,
+  },
+  {
+    skillId: 'apple-design',
+    description: '按 Apple Human Interface Guidelines 审视界面设计、排版与可访问性。',
+    source: 'bundled',
+    whenToUse: '涉及界面审美与交互体检时。',
+    modelInvocable: true,
+    userInvocable: true,
+  },
+]
+
+const skillBindings: Record<string, SkillBindingDto[]> = {
+  lead: [
+    { skillId: 'dsh-doc', version: '', enabled: true, grantedBy: 'user', updatedAt: NOW - 7_200_000 },
+    { skillId: 'office', version: '', enabled: false, grantedBy: 'user', updatedAt: NOW - 3_600_000 },
+  ],
+  coder: [],
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify({ ok: status < 400, data }), {
     status,
@@ -375,6 +413,42 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   if (method === 'GET' && path === '/quarantine') return json(quarantine)
   if (method === 'GET' && path === '/persona') return json(persona)
   if (method === 'GET' && path === '/rules') return json(rules)
+  if (method === 'GET' && path === '/skills') {
+    const items = skillBindings[agentId] ?? []
+    const payload = { agentId, workspaceId: WORKSPACE, items, catalog: { available: true, items: skillCatalog } }
+    return json(payload)
+  }
+  if (method === 'POST' && path === '/skills') {
+    const body = safeBody(init)
+    const action = String(body.action ?? 'bind')
+    const skillId = String(body.skillId ?? '')
+    const list = [...(skillBindings[agentId] ?? [])]
+    let next: SkillBindingDto[]
+    if (action === 'unbind') {
+      next = list.filter((item) => item.skillId !== skillId)
+    } else if (action === 'toggle') {
+      next = list.map((item) =>
+        item.skillId === skillId ? { ...item, enabled: body.enabled !== false, updatedAt: Date.now() } : item,
+      )
+    } else {
+      const existing = list.find((item) => item.skillId === skillId)
+      next = existing
+        ? list.map((item) => (item.skillId === skillId ? { ...item, updatedAt: Date.now() } : item))
+        : [
+            ...list,
+            {
+              skillId,
+              version: String(body.version ?? ''),
+              enabled: body.enabled !== false,
+              grantedBy: 'user',
+              updatedAt: Date.now(),
+            },
+          ]
+    }
+    skillBindings[agentId] = next
+    const bundle: SkillsBundle = { agentId, workspaceId: WORKSPACE, items: next }
+    return json(bundle)
+  }
   if (method === 'POST' && path === '/save') return json({ snapshotId: '20260115T044500Z' })
   if (method === 'POST' && path === '/test-connection') {
     return json({ ok: true, detail: 'origin 可达，分支 main 存在', latencyMs: 184 })

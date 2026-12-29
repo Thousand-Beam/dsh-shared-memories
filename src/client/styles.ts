@@ -25,6 +25,7 @@ import { SESSION_ANIMATION_CSS } from './styles/session-animation.js'
 import { HOST_SHELL_CSS } from './styles/host-shell.js'
 import { TYPOGRAPHY_SETTINGS_CSS } from './styles/typography-settings.js'
 import { PROMPT_CARDS_CSS } from './styles/prompt-cards.js'
+import { SKILLS_PAGE_CSS } from './styles/skills-page.js'
 
 /** 注入用的 id：既做去重键，也方便在 DevTools 里一眼找到这块样式。 */
 export const CONSOLE_STYLE_ID = 'dsh-shared-memories/console.css'
@@ -40,6 +41,7 @@ export const CONSOLE_CSS =
     HOST_SHELL_CSS,
     TYPOGRAPHY_SETTINGS_CSS,
     PROMPT_CARDS_CSS,
+    SKILLS_PAGE_CSS,
   ].join('\n') +
   '\n'
 

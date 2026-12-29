@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-3da639.svg?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933.svg?style=flat-square)](https://nodejs.org)
 [![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.4.0--rc.1%20%3C0.5-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
-[![Tests](https://img.shields.io/badge/tests-252%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
+[![Tests](https://img.shields.io/badge/tests-255%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
 [![CI](https://img.shields.io/github/actions/workflow/status/Thousand-Beam/dsh-shared-memories/ci.yml?branch=main&style=flat-square&label=ci)](../../actions)
 [![No CDN](https://img.shields.io/badge/frontend-%E9%9B%B6%E5%A4%96%E9%93%BE%E3%80%81%E9%9B%B6%20CDN-8957e5.svg?style=flat-square)](#控制台)
 
@@ -178,10 +178,15 @@ npm i ./dsh-shared-memories.tgz
 
 原生 CSS，**零 CDN、零外链字体、零运行时下载**——内网机器、离线环境、公司代理后面都能正常渲染。
 界面文案全套中文，枚举值一律经过字典（`fact → 事实`、`joy → 喜悦`、`quarantined → 已隔离`），界面上不会出现裸枚举；长 UUID 折叠成 4 位代号，优先展示 Agent 的名字。
+侧栏的「技能」是独立顶层页：可以从 DSH 已安装技能库里挑一个绑定到当前 Agent，随时启用、停用或移除；改动立刻落库并重建系统提示，不用重启，也不用重开会话。
 
 | 记忆总览 | 快照时间轴 |
 |---|---|
 | ![](docs/screenshots/console-memory-light.png) | ![](docs/screenshots/console-snapshots-light.png) |
+
+| 技能（浅色） | 技能（深色） |
+|---|---|
+| ![](docs/screenshots/console-skills-light.png) | ![](docs/screenshots/console-skills-dark.png) |
 
 | 规则与人格 | 隔离区 |
 |---|---|
@@ -195,7 +200,7 @@ npm i ./dsh-shared-memories.tgz
 
 ---
 
-## 十三项能力
+## 十四项能力
 
 | # | 能力 | 落点 |
 |---|---|---|
@@ -212,6 +217,7 @@ npm i ./dsh-shared-memories.tgz
 | 11 | 只追加事件日志 + Lamport 墓碑（可回放、可回退） | `shared/journal.ts` |
 | 12 | 记忆导入（JSON / Markdown / 自动识别） | `memory/importer.ts` |
 | 13 | 一键清除（记忆 + 人格 + 会话日志；**不含 Git 历史**，侧栏行重启后彻底消失） | `memory/purge.ts` |
+| 14 | 技能库连接：独立「技能」页选择/启停/移除已安装技能，并即时写入系统提示 | `client/skills/**` + `host/memory/console/skills.ts` |
 
 ---
 
@@ -452,7 +458,7 @@ npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ ht
 
 最后一行是绿字 `全链路通过 ✔`，退出码 0；任何一条断言失败会红字列出并返回 1，可以直接挂 CI。
 
-- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），252 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、用户画像、会话身份绑定、journal 合并、HTTP 路由、控制台领域、DSH 0.4 兼容、回滚延迟重置与端到端恢复。
+- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），255 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、技能库挂载、用户画像、会话身份绑定、journal 合并、HTTP 路由、控制台领域、DSH 0.4 兼容、回滚延迟重置与端到端恢复。
 - 分层与依赖方向见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；`test/architecture.spec.ts` 用 7 条守卫把「低层不得反向依赖高层、无循环依赖、只有存储层碰 `node:sqlite`、客户端不碰 Node 内建模块、插件不写宿主 `storages/`、HTTP handlers 不碰数据库或 SQL、handlers 只经 `memory/console/**` 访问业务」焊死。
 - 诚实声明：宿主上的 System Prompt 组装（`src/host/app/prompt-builder.ts` 的 `buildPrompt()`，由 `src/index.ts` 转导出）直接复用 `prompt/sections.ts` 的 `renderPersona`（单一来源，出厂性格/成长观/守候与人格共用一份文案），并另由 `npm run self-test`（56 条端到端断言）兜底整条装配链路。
 - 客户端打的是单文件 bundle（`lib/client.js`），由 `scripts/wrap-client.mjs` 套上宿主 `__ModuleLoader__` 外壳；**样式走运行时注入 `<style>`**，所以不存在「忘了加载 CSS 就裸奔」这件事。

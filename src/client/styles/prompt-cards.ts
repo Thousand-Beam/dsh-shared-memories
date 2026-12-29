@@ -339,4 +339,5 @@ export const PROMPT_CARDS_CSS = `/* ── 将注入的系统提示：人格原�
   border: 1px solid var(--dsm-line);
   border-radius: 999px;
   padding: 0 6px;
-}`
+}
+`

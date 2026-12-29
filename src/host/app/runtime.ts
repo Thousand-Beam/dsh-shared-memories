@@ -21,6 +21,7 @@ import type { PitfallStore } from '../memory/pitfall.js'
 import type { PoisonGuard } from '../memory/poison.js'
 import type { SessionPolicyStore } from '../memory/session-policy.js'
 import type { SkillRegistry } from '../memory/skill-registry.js'
+import type { SkillsCatalogSource } from '../memory/console/context.js'
 import type { TemporalTree } from '../memory/timetree.js'
 import type { UserProfileStore } from '../memory/user-profile.js'
 import type { RestoreEngine } from '../snapshot/restore.js'
@@ -51,6 +52,8 @@ export interface Runtime {
   /** 夜间整理器（V62-03 装配）：全库去重/近似合并/修剪，低频定时触发。 */
   consolidator?: Consolidator
   skills?: SkillRegistry
+  /** 宿主 `skills` 服务的最小目录面（DSH 0.4 的 list()；缺失时 UI 降级为空目录）。 */
+  skillsCatalog?: SkillsCatalogSource
   /**
    * 用户画像仓库（带 journal）。
    *

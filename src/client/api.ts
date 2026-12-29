@@ -20,6 +20,9 @@ import type {
   RuleItem,
   RulesBundle,
   RuleStage,
+  SkillBindingDto,
+  SkillsBundle,
+  SkillsViewDto,
   SnapshotNode,
   UserProfileDto,
 } from './state.js'
@@ -219,6 +222,22 @@ export const api = {
 
   importMemories: (body: { agentId: string; format: 'auto' | 'json' | 'markdown'; content: string }) =>
     request<{ parsed: number; written: number; quarantined: number }>('/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // ── 技能（规则与人格页：绑定 + 宿主已安装技能库） ──────────────────────────
+  skills: (agentId: string) =>
+    request<SkillsViewDto>(`/skills?agentId=${encodeURIComponent(agentId)}`),
+
+  writeSkill: (body: {
+    agentId: string
+    action: 'bind' | 'unbind' | 'toggle'
+    skillId: string
+    version?: string
+    enabled?: boolean
+  }) =>
+    request<SkillsBundle>('/skills', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

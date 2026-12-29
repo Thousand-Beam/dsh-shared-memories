@@ -16,7 +16,7 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 
-export type ViewKey = 'overview' | 'memory' | 'snapshots' | 'rules' | 'quarantine' | 'settings'
+export type ViewKey = 'overview' | 'memory' | 'snapshots' | 'rules' | 'skills' | 'quarantine' | 'settings'
 
 /**
  * 数据形状一律从 `src/shared/console-api.ts` 来：host 的 HTTP 层与这里的 store
@@ -33,6 +33,11 @@ export type {
   RuleItem,
   RulesBundle,
   RuleStage,
+  InstalledSkillDto,
+  SkillBindingDto,
+  SkillsBundle,
+  SkillsCatalogDto,
+  SkillsViewDto,
   SnapshotNode,
   UserProfileDto,
 } from '../shared/console-api.js'

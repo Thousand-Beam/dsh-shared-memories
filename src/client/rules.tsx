@@ -12,7 +12,12 @@
  */
 
 import { useEffect, useState, type ReactNode } from 'react'
-import type { MemoryCard, PersonaDoc, PromotionPreview, RuleItem } from '../shared/console-api.js'
+import type {
+  MemoryCard,
+  PersonaDoc,
+  PromotionPreview,
+  RuleItem,
+} from '../shared/console-api.js'
 import { api } from './api.js'
 import { useConsole, useStore } from './state.js'
 import { stageLabel } from './i18n.js'

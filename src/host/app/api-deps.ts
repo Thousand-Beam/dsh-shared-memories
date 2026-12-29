@@ -89,6 +89,7 @@ export function createApiDeps(input: ApiDepsInput): MemoriesApiDeps {
       }),
     pitfalls: () => runtime.pitfalls,
     skills: () => runtime.skills,
+    skillsCatalog: () => runtime.skillsCatalog,
     userProfile: () => runtime.userProfile,
     identity: () => runtime.identity,
     policies: () => runtime.policies,
