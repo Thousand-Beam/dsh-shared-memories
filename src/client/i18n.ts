@@ -71,7 +71,7 @@ export const TRIGGER_LABEL: Record<string, string> = {
 /** 冷启动恢复相位。 */
 export const PHASE_LABEL: Record<string, string> = {
   cold: '冷启动',
-  pulling: '拉取快照',
+  pulling: '载入快照',
   verifying: '校验完整性',
   replaying: '重放记忆',
   ready: '已就绪',

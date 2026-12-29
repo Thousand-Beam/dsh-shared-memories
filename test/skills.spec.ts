@@ -14,11 +14,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { promisify } from 'node:util'
 
 import { Journal } from '../src/shared/journal.js'
 import type { Scope } from '../src/shared/scope.js'
@@ -29,7 +27,6 @@ import {
 } from '../src/host/memory/skill-registry.js'
 import { rehydrateSkillsFromRepo } from '../src/host/memory/rehydrate/skill-rehydrate.js'
 import { SnapshotEngine } from '../src/host/snapshot/engine.js'
-import { ExecGitRunner } from '../src/host/snapshot/git.js'
 import { openTestDb, tempRoot } from './helpers/db.js'
 
 const NOW = Date.UTC(2026, 0, 15, 3, 0, 0)
@@ -37,20 +34,8 @@ const WORKSPACE = 'ws-skills'
 const OTHER_WORKSPACE = 'ws-skills-other'
 const DEVICE = 'dev-skills'
 
-const execFileAsync = promisify(execFile)
-
-async function git(cwd: string, args: readonly string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', [...args], { cwd, windowsHide: true })
-  return stdout.trim()
-}
-
 async function initRepo(t: TestContext): Promise<string> {
-  const root = await tempRoot(t, 'skills-')
-  await git(root, ['init', '-b', 'main'])
-  await git(root, ['config', 'user.email', 'test@example.com'])
-  await git(root, ['config', 'user.name', 'skills-test'])
-  await git(root, ['config', 'core.autocrlf', 'false'])
-  return root
+  return tempRoot(t, 'skills-')
 }
 
 function scopeOf(agentId: string, workspaceId = WORKSPACE): Scope {
@@ -136,7 +121,6 @@ test('快照写出 state/skills.json：每个 Agent 一条、按 id 排序、含
   const engine = new SnapshotEngine({
     root,
     deviceId: DEVICE,
-    git: new ExecGitRunner({ cwd: root }),
     clock: () => NOW,
     collectState: () => ({
       agents: [

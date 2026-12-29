@@ -17,7 +17,7 @@ import { api } from './api.js'
 import { ConsoleContext, ConsoleStore, useConsole, useStore } from './state.js'
 import { installConsoleStyles } from './styles.js'
 import { phaseLabel } from './i18n.js'
-import { shortCode, workspaceLabel } from './format.js'
+import { shortCode, shortId, workspaceLabel } from './format.js'
 import { HistoryView } from './history.js'
 import { MemoryView } from './memory-list.js'
 import { RulesView } from './rules.js'
@@ -162,7 +162,7 @@ function Panel(): ReactNode {
     setBusy('save')
     try {
       const snapshot = await api.saveNow()
-      store.toast('ok', snapshot.commit ? `已保存新快照（${shortCode(snapshot.commit, 7)}）` : '已保存新快照')
+      store.toast('ok', snapshot.snapshotId ? `已保存新快照（${shortId(snapshot.snapshotId)}）` : '已保存新快照')
       const [snapshots, memories] = await Promise.all([
         api.snapshots(state.activeAgentId),
         api.memories({ agentId: state.activeAgentId, global: state.filters.global }),
@@ -266,7 +266,7 @@ function Panel(): ReactNode {
             className='dsm-btn dsm-btn--sm dsm-btn--ghost'
             onClick={() => void doctor()}
             disabled={busy !== null}
-            title='检查 Node/Git/仓库完整性/权限/时钟，定位插件损坏或拉取问题'
+            title='检查 Node/本机副本快照完整性/权限/时钟，定位插件损坏或恢复问题'
           >
             {busy === 'doctor' ? '自检中…' : '自检'}
           </button>

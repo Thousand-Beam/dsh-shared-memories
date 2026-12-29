@@ -79,8 +79,8 @@ const memories: Record<string, MemoryCard[]> = {
       entityId: 'ent_1',
       versionId: 'ver_1',
       kind: 'decision',
-      subjectKey: 'git.autocrlf',
-      text: 'Windows 上必须把 core.autocrlf 钉成 false，否则快照 sha256 会因 CRLF 漂移而误判为篡改。',
+      subjectKey: 'snapshot.local-copy',
+      text: '快照改成本机副本目录后，恢复校验仍要固定行尾策略，否则 sha256 会因 CRLF 漂移而误判为篡改。',
       workspaceId: WORKSPACE,
       agentId: 'lead',
       trust: 0.95,
@@ -89,7 +89,7 @@ const memories: Record<string, MemoryCard[]> = {
       distillStatus: 'distilled',
       validFrom: NOW - 3_600_000,
       lastRecalledAt: NOW - 1_200_000,
-      topics: ['Git', 'Windows'],
+      topics: ['快照', 'Windows'],
       emotion: { label: 'pride', subject: 'lead', trigger: '抓到一个只在别人机器上复现的 bug', intensity: 0.7 },
     },
     {
@@ -148,7 +148,7 @@ const memories: Record<string, MemoryCard[]> = {
       versionId: 'ver_5',
       kind: 'episode',
       subjectKey: 'session.2026-01-14',
-      text: '那天为了一个 origin 缺失的 bug 折腾到半夜，最后发现是 push 前从没 remote add 过。',
+      text: '那天为了一个回退后没重启的 bug 折腾到半夜，最后发现派生库还在用回退前的数据。',
       workspaceId: WORKSPACE,
       agentId: 'lead',
       trust: 0.6,
@@ -157,8 +157,8 @@ const memories: Record<string, MemoryCard[]> = {
       distillStatus: 'failed',
       validFrom: NOW - 250_000_000,
       lastRecalledAt: NOW - 172_800_000,
-      topics: ['快照同步'],
-      emotion: { label: 'anxiety', subject: 'lead', trigger: '跨设备恢复一直失败', intensity: 0.8 },
+      topics: ['快照回退'],
+      emotion: { label: 'anxiety', subject: 'lead', trigger: '回退后忘了重启 DSH', intensity: 0.8 },
     },
   ],
   coder: [
@@ -167,7 +167,7 @@ const memories: Record<string, MemoryCard[]> = {
       versionId: 'ver_6',
       kind: 'decision',
       subjectKey: 'prisma.migration-order',
-      text: '迁移文件按时间戳命名，禁止手改顺序；改顺序一定会让协作分支炸。',
+      text: '迁移文件按时间戳命名，禁止手改顺序；改顺序一定会让迁移失败。',
       workspaceId: WORKSPACE,
       agentId: 'coder',
       trust: 0.92,
@@ -189,21 +189,24 @@ const snapshots: SnapshotNode[] = [
     createdAt: NOW,
     device: 'DESKTOP-A',
     trigger: 'manual',
-    commit: '9f3c1ab4d2e5',
-    tag: 'snap/20260115T043000Z',
-    pinned: true,
-    summary: '3 个 Agent / 12 条活跃记忆 / 4 条已钉住的规则',
+    summary: '手动保存：3 个 Agent / 12 条活跃记忆 / 4 条已确认的规则',
     files: 57,
     bytes: 512_431,
+  },
+  {
+    snapshotId: '20260115T042000Z',
+    createdAt: NOW - 600_000,
+    device: 'DESKTOP-A',
+    trigger: 'pre-rollback',
+    summary: '回退前保护：自动保存回退前的本机资料',
+    files: 57,
+    bytes: 512_108,
   },
   {
     snapshotId: '20260115T031500Z',
     createdAt: NOW - 4_500_000,
     device: 'DESKTOP-A',
     trigger: 'idle',
-    commit: '3a77be10cc21',
-    tag: 'snap/20260115T031500Z',
-    pinned: false,
     summary: '空闲整理：合并 3 条近似记忆，修剪 1 条低权重',
     files: 56,
     bytes: 508_902,
@@ -213,10 +216,7 @@ const snapshots: SnapshotNode[] = [
     createdAt: NOW - 20_700_000,
     device: 'LAPTOP-B',
     trigger: 'shutdown',
-    commit: 'c1d0e8891f07',
-    tag: 'snap/20260114T235900Z',
-    pinned: false,
-    summary: '关机快照：从笔记本漫游到台式机',
+    summary: '关机保存：本机副本快照',
     files: 55,
     bytes: 497_310,
   },
@@ -225,9 +225,6 @@ const snapshots: SnapshotNode[] = [
     createdAt: NOW - 63_000_000,
     device: 'LAPTOP-B',
     trigger: 'interval',
-    commit: '77aa02bce910',
-    tag: 'snap/20260114T120000Z',
-    pinned: false,
     summary: '定时快照（300s 间隔）',
     files: 54,
     bytes: 489_004,
@@ -283,9 +280,9 @@ const rules: RulesBundle = {
     {
       pitfallId: 'pf_1',
       observation: 'e2e 在别人机器上红，本地全绿。',
-      lesson: 'git checkout 会按 core.autocrlf 改写行尾。',
+      lesson: '快照在不同机器上落盘时，行尾被自动改写。',
       pattern: '任何"本地绿/异地红"都要先怀疑行尾与编码。',
-      rule: '快照校验前必须 core.autocrlf=false + core.eol=lf。',
+      rule: '快照副本与校验文件必须固定为 LF 行尾，禁止自动转换。',
       stage: 'rule',
       confirmed: true,
       occurrences: 3,
@@ -293,9 +290,9 @@ const rules: RulesBundle = {
     },
     {
       pitfallId: 'pf_2',
-      observation: 'push 报 origin does not appear to be a git repository。',
-      lesson: '新机器上从来没有 remote add 过。',
-      pattern: '首次 push 前先 remote get-url 探测。',
+      observation: '回退后界面还是旧数据，新快照也存不进去。',
+      lesson: '回退只更新了副本，没有重启 DSH 去重建派生库。',
+      pattern: '回退后先重启 DSH，再确认派生库已重建到回退点。',
       rule: '',
       stage: 'pattern',
       confirmed: false,
@@ -311,10 +308,10 @@ const rules: RulesBundle = {
       // 预览是**结构化四段**，不是一段拼接好的文本：UI 要能分别标注
       // "哪句继承自 lesson、哪句是新写的 rule"。
       preview: {
-        observation: 'push 报 origin does not appear to be a git repository。',
-        lesson: '新机器上从来没有 remote add 过。',
-        pattern: '首次 push 前先 remote get-url 探测。',
-        rule: '首次 push 前先 remote get-url 探测；缺失则 remote add，地址不同则 set-url。',
+        observation: '回退后界面还是旧数据，新快照也存不进去。',
+        lesson: '回退只更新了副本，没有重启 DSH 去重建派生库。',
+        pattern: '回退后先重启 DSH，再确认派生库已重建到回退点。',
+        rule: '回退后先重启 DSH 并确认派生库重建完成；未重启前不要继续写入。',
       },
       expiresAt: Date.now() + 480_000,
     },
@@ -401,7 +398,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
       phaseDetail: phase === 'degraded' ? degradedReason : phase === 'ready' ? '' : '正在处理…',
       agents,
       activeAgentId: 'lead',
-      snapshotKeep: 5,
+      snapshotKeep: 3,
       allowGlobalSearch: true,
       workspaceId: WORKSPACE,
       deviceId: 'DESKTOP-A',
@@ -450,13 +447,15 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     return json(bundle)
   }
   if (method === 'POST' && path === '/save') return json({ snapshotId: '20260115T044500Z' })
-  if (method === 'POST' && path === '/test-connection') {
-    return json({ ok: true, detail: 'origin 可达，分支 main 存在', latencyMs: 184 })
-  }
-  if (method === 'POST' && path === '/sync-interval') return json({ intervalSec: 300 })
   if (method === 'POST' && path === '/emotion') return json({ ok: true })
-  if (method === 'POST' && path === '/snapshots/pin') return json({ ok: true })
-  if (method === 'POST' && path === '/snapshots/rollback') return json({ commit: 'a1b2c3d4e5f6' })
+  if (method === 'POST' && path === '/snapshots/rollback') {
+    const snapshotId = String(safeBody(init).snapshotId ?? '')
+    return json({
+      snapshotId,
+      safetySnapshotId: '20260115T044500Z',
+      note: '本机资料已回退到所选快照（回退前已自动保存一个保护快照）；重启 DSH 后会清理派生库并从 journal 全量重建到回退点。重启前当前进程仍展示回退前的数据，且暂停新快照。',
+    })
+  }
   if (method === 'POST' && path.startsWith('/quarantine/')) return json({ ok: true })
   if (method === 'POST' && path === '/persona') {
     const body = safeBody(init)

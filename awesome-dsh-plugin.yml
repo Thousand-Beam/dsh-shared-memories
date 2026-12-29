@@ -10,7 +10,7 @@
 #   - `repo` / `description` / `tags` / `author` 是各版本都认的最小集
 #   - `engines` / `install` / `screenshots` / `features` 为增强字段，多余的键
 #     一般会被忽略，不影响解析；若目标 schema 更严格，只留最小集即可
-#   - `tags` 必含：memory, git, multi-agent
+#   - `tags` 建议包含：memory, multi-agent, snapshot
 # ---------------------------------------------------------------------------
 
 schema: 1
@@ -21,20 +21,20 @@ plugins:
     repo: https://github.com/Thousand-Beam/dsh-shared-memories
     homepage: https://github.com/Thousand-Beam/dsh-shared-memories#readme
     license: MIT
-version: "0.6.21"
+    version: "0.6.22"
     status: beta
 
     summary: >-
-      Local-first long-term memory and Git snapshot engine for DeepSeek
-      Harness — snapshot persona, memories and workspace sessions on shutdown,
-      restore them byte-for-byte on the same machine at boot.
+      Local-first long-term memory and plain-file snapshot engine for DeepSeek
+      Harness — copy managed memory, persona and skill state on shutdown, verify
+      every byte on boot, and restore locally without Git or network access.
 
     description: >-
-      把「性格 + 记忆 + 工作区会话」当成可版本化状态，用本地 Git 仓库做快照层。
-      关机时打包快照、校验 sha256、提交、打 tag、按滑窗轮转；开机时
-      verify → replay → 重建人格，恢复完成前拒绝任何新对话。
+      把「性格 + 记忆 + 规则 + 技能」当成可版本化状态，用数据根里的纯文件副本做快照层。
+      关机时复制受管文件、校验 sha256、写 manifest、按滑窗保留最近 3 份；开机时
+      verify → replay → 重建派生库与人格，恢复完成前拒绝任何新对话。
       真相源是 append-only JSONL 事件日志（SQLite 只是物化视图），任何一次
-      整理错了都能 git revert 救回来。
+      整理错了都能从本地快照回退并重放救回来。快照不依赖 Git，不提交、不打 tag、不触网。
       记忆是时间树，只切分不覆盖；工作区隔离在 SQL 编译期强制；跨 Agent 检索需显式
       令牌并留审计；外部内容默认低信任度，命中底线突破立即进隔离区。
 
@@ -53,7 +53,6 @@ version: "0.6.21"
 
     tags:
       - memory
-      - git
       - multi-agent
       - dsh-plugin
       - snapshot
@@ -68,8 +67,8 @@ version: "0.6.21"
       - web
 
     capabilities:
-      - 全状态快照：人格 + 记忆 + 工作区会话，恢复完成前拒绝新对话
-      - 快照池滑窗（默认保留 5 个）· Pin 保护 · 一键回退
+      - 本地副本快照：受管事件日志 + 人格 + 规则卡片 + 技能 + 画像，恢复完成前拒绝新对话
+      - 快照池滑窗（默认保留 3 个）· 一键回退（重启后延迟重建派生库）
       - 时间树记忆：valid_from / valid_until，历史只切分不覆盖
       - 记忆干涉：编辑正文 / 删除 / 情感纠错，全程写 journal 可回放
       - 归档蒸馏 + 结构化情感归因（置信度 < 0.6 整条丢弃）
@@ -77,8 +76,9 @@ version: "0.6.21"
       - 工作区强隔离在 SQL 编译期完成，跨 Agent 检索需令牌 + 审计
       - 踩坑四段演进：现象 → 经验 → 模式 → 规则，升格需人工确认，可删除
       - 记忆污染防御：低信任度准入 + 隔离区洗白 / 销毁 + 放行即重新 openVersion
-      - 只追加事件日志：可回放、可回退，整理错了也能 git revert
+      - 只追加事件日志：可回放、可回退，整理错了也能从本地快照回退并重放
       - 记忆导入：JSON / Markdown / 自动识别
+      - 独立技能页：从 DSH 已安装技能库选择、启停、移除并即时进入系统提示
       - 一键物理销毁：清记忆 + 人格 + 宿主会话痕迹，绝不半途复活
 
     ui:
@@ -100,9 +100,9 @@ version: "0.6.21"
       sandbox: none           # 不提供沙箱，也不尝试突破宿主沙箱
       credentials: none       # 纯本地运行，无需也不保存任何凭据
       jailbreak: defensive-only   # 隔离区是防御机制，不提供越狱或注入增强
-      recommendation: 记忆含隐私数据，请使用私有仓库
+      recommendation: 记忆与本地快照含隐私数据，请存放在受限目录
 
     notes: >-
-      Snapshots live only in the local Git repo at `repo.path`; the plugin makes
-      no network calls and stores no credentials. Snapshot repos are forced to
-      core.autocrlf=false so sha256 is not fooled by CRLF drift.
+      Snapshots are plain file copies stored only under `repo.path/snapshots/`;
+      the plugin invokes no Git commands, makes no network calls and stores no
+      credentials. Each file is verified by sha256 directly against disk bytes.

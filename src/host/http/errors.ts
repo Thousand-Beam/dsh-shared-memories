@@ -7,7 +7,6 @@
 import { RestoreBlockedError, RestoreStateError } from '../snapshot/barrier.js'
 import { SnapshotError } from '../snapshot/engine.js'
 import { RestoreError } from '../snapshot/restore.js'
-import { GitCommandError } from '../snapshot/git.js'
 import { PitfallError } from '../memory/pitfall.js'
 import { PurgeError } from '../memory/purge.js'
 import { ConsoleError } from '../memory/console/errors.js'
@@ -43,7 +42,6 @@ function statusOf(error: unknown): { status: number; code: string } {
   if (error instanceof SnapshotError) {
     return { status: error.code === 'snapshot-not-found' ? 404 : 400, code: error.code }
   }
-  if (error instanceof GitCommandError) return { status: 400, code: error.code }
   if (error instanceof RestoreError) return { status: 409, code: error.code }
   if (error instanceof PitfallError) {
     return { status: error.code === 'pitfall-not-found' ? 404 : 400, code: error.code }

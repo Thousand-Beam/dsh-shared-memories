@@ -199,6 +199,23 @@ export class Journal {
     return run
   }
 
+  /**
+   * 仅供已持有 withGate 的内部流程使用（目前是 rollback 写截断墓碑）。
+   * 外部并发写入必须走 append() 并在闸门外排队；不能靠 AsyncLocalStorage 自动放行，
+   * 否则 by 同一条调用链发起的普通 append 也会穿透闸门。
+   */
+  async appendWithinGate(input: JournalInput): Promise<JournalRecord> {
+    if (this.#gateContext.getStore() !== true) {
+      throw new Error('journal.appendWithinGate() 只能在 withGate() 回调内调用')
+    }
+    const run = this.#queue.then(() => this.#appendOne(input, true))
+    this.#queue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
   /** 等待队列中所有写入落盘（关机/手动保存前调用）。 */
   async flush(): Promise<void> {
     await this.#queue
@@ -331,10 +348,12 @@ export class Journal {
 
   // ── 内部实现 ────────────────────────────────────────────────────────────
 
-  async #appendOne(input: JournalInput): Promise<JournalRecord> {
+  async #appendOne(input: JournalInput, withinGate = false): Promise<JournalRecord> {
     if (!this.#loaded) await this.open()
     // 快照写闸门：capture→commit 期间新 append 挂起，保证 manifest sha 与磁盘内容一致。
-    await this.#gate
+    // 已持有闸门的内部流程走 appendWithinGate 显式放行；普通 append 始终排队，
+    // 否则在 withGate 回调里发起的普通写入会穿透闸门。
+    if (!withinGate) await this.#gate
     const at = input.at ?? this.#clock()
     // 显式展开顺序：信封字段在最后，防止调用方覆盖 seq/device。
     const record: JournalRecord = {

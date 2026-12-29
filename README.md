@@ -2,14 +2,14 @@
 
 # DSH-Shared-Memories
 
-### 本地长期记忆 · 本地 Git 快照 · 开机还原
+### 本地长期记忆 · 纯本地副本快照 · 开机还原
 
 **关机即快照，开机即还原。** 重启之后，你的 AI 还是同一个 AI——记忆、人格、技能、会话索引、用户画像，一个字节都不差。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3da639.svg?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933.svg?style=flat-square)](https://nodejs.org)
 [![DSH](https://img.shields.io/badge/dsh-%E2%89%A50.4.0--rc.1%20%3C0.5-4c6ef5.svg?style=flat-square)](https://github.com/deepseek-ai)
-[![Tests](https://img.shields.io/badge/tests-255%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
+[![Tests](https://img.shields.io/badge/tests-261%20passing-brightgreen.svg?style=flat-square)](#开发与测试)
 [![CI](https://img.shields.io/github/actions/workflow/status/Thousand-Beam/dsh-shared-memories/ci.yml?branch=main&style=flat-square&label=ci)](../../actions)
 [![No CDN](https://img.shields.io/badge/frontend-%E9%9B%B6%E5%A4%96%E9%93%BE%E3%80%81%E9%9B%B6%20CDN-8957e5.svg?style=flat-square)](#控制台)
 
@@ -21,17 +21,17 @@
 
 ## 这是什么
 
-把「性格 + 记忆 + 工作区会话」当成**可版本化的状态**，用本地 Git 仓库当快照层。
+把「性格 + 记忆 + 规则 + 技能」当成**可版本化的状态**，用数据根里的纯文件副本当快照层——不依赖 Git，不提交、不打 tag、不连接任何远端。
 
-关机 → 打包快照、校验 sha256、提交、打 tag、按滑窗轮转；
-开机 → 校验、重放、重建人格 → 才允许开口说话。
+关机 → 复制受管文件、校验 sha256、写 manifest、按滑窗保留最近 N 份；
+开机 → 校验、重放 journal、重建派生库与人格 → 才允许开口说话。
 
 恢复没走完之前，**任何新对话一律被拒绝**。宁可等三秒，也不要在半成品人格上开始聊天。
 
 ```
       ┌───────────── 关机 ─────────────┐                ┌───────────── 开机 ─────────────┐
       │ quiesce → capture → sha256      │                │ verify → replay                 │
-      │ → commit → tag → rotate         │ ── 本地 Git ──▶ │ → rehydrate persona → ready     │
+      │ → manifest → rotate             │ ── 本地副本 ──▶ │ → rehydrate → ready              │
       └─────────────────────────────────┘                └─────────────────────────────────┘
                     │                                                    │
                     └──────────── 同一份 append-only 事件日志 ────────────┘
@@ -45,7 +45,7 @@
 
 ### 1️⃣ 全状态快照 —— 关机开机，原样还原
 
-不是导出/导入一份 JSON。快照池里装的是**整套状态**：人格档案、记忆时间树、规则、工作区会话索引。
+不是导出/导入一份 JSON。快照池里装的是**整套受管状态**：事件日志（记忆时间树的真相源）、人格档案、记忆规则卡片、技能绑定、用户画像与隔离区记录。
 重启后从本地快照跑一遍重放（replay），界面上看到的就是关机前最后一秒的样子——包括你上周三标过的那条「Windows 换行符会骗过 sha256」。
 
 ### 2️⃣ 多智能体隔离 —— 每个 Agent 独立人格
@@ -57,7 +57,7 @@
 ### 3️⃣ 时间树记忆 —— 只切分，不覆盖
 
 记忆不是一行被 UPDATE 掉的记录，而是一条带 `valid_from / valid_until` 的时间轴。
-修正一个错误认知 = 关掉旧版本、开新版本、`seq` 递增、写 journal。历史永远在，`git revert` 也永远有东西可回退。
+修正一个错误认知 = 关掉旧版本、开新版本、`seq` 递增、写 journal。历史永远在，本地快照也永远有东西可回退。
 
 ### 4️⃣ 冷启动强一致性 —— 降级只读，绝不静默
 
@@ -104,12 +104,12 @@ npm i ./dsh-shared-memories.tgz
         repo:
           path: ~/.dsh/shared-memories
         snapshot:
-          keep: 5
+          keep: 3
           intervalSec: 300
           idleDebounceSec: 30
 ```
 
-能力全都在：时间树、快照池、Pin、回退、隔离区、控制台。快照仓库就在本机 `repo.path`，不连接远端、不发起网络请求。
+能力全都在：时间树、本地副本快照池、一键回退、隔离区、控制台。快照文件就在本机 `repo.path/snapshots/`，不依赖 Git、不连接远端、不发起网络请求。
 
 **每次开机 / 冷启动会发生什么**：校验 manifest 里每个文件的 sha256 → 重放 journal → 重建人格 → `ready`。
 中间任何一步校验失败，直接进 `degraded`（只读）并把原因写到横幅上，**不会**拿一份坏快照覆盖本地好状态。
@@ -120,7 +120,8 @@ npm i ./dsh-shared-memories.tgz
 |---|---|
 | 启动后停在 `degraded`（只读） | 看横幅里的原因：快照损坏 / sha256 不一致 / 超时；修好后重启即可 |
 | 快照目录权限不足 | 检查 `repo.path` 是否可写、磁盘空间是否足够 |
-| 快照太大被拒绝 | 单份快照上限是 `snapshot.maxBytes`（默认 256 MiB），超了拒绝提交而不是截断 |
+| 快照太大被拒绝 | 单份快照上限是 `snapshot.maxBytes`（默认 256 MiB），超了拒绝保存而不是截断 |
+| 回退后拍快照提示 `rollback-pending` | 回退只在下次启动时清理并重建 `memory.db`；重启 DSH 前暂停一切新快照，重启后自动恢复 |
 
 ### 三种保存触发
 
@@ -136,19 +137,14 @@ npm i ./dsh-shared-memories.tgz
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `repo.path` | `~/.dsh/shared-memories` | 本地 Git 仓库目录（事件日志 + 快照索引都在这） |
-| `repo.autoInit` | `true` | 目录为空时自动 `git init` |
-| `repo.authorName` | `dsh-shared-memories` | commit 署名 |
-| `repo.authorEmail` | `shared-memories@localhost` | commit 邮箱 |
+| `repo.path` | `~/.dsh/shared-memories` | 本地数据根目录（事件日志、派生库与本地副本快照都在这） |
 | `repo.workspaceRoot` | `''` | 工作区根目录；留空用进程 cwd |
-| `repo.timeoutMs` | `30000` | 单次 Git 命令超时（毫秒） |
-| `snapshot.keep` | `5` | 滑窗大小；Pin 过的不计入清理 |
-| `snapshot.pinProtected` | `true` | Pin 的版本免于自动清理 |
+| `snapshot.keep` | `3` | 本地副本快照保留份数（最新的前 N 份） |
 | `snapshot.intervalSec` | `300` | 定时快照间隔（秒） |
 | `snapshot.idleDebounceSec` | `30` | 空闲防抖（秒） |
 | `snapshot.triggers.interval` / `.idle` / `.shutdown` / `.manual` | `true` | 四种保存触发开关（定时 / 空闲 / 退出 / 手动） |
-| `snapshot.includeSessionLogs` | `true` | 快照是否包含工作区会话上下文（暂未生效） |
-| `snapshot.maxBytes` | `268435456`（256MB） | 单次快照体积上限，超了拒绝提交而不是截断 |
+| `snapshot.includeSessionLogs` | `true` | 兼容旧配置；本地快照不读取工作区会话日志 |
+| `snapshot.maxBytes` | `268435456`（256MB） | 单份快照体积上限，超了拒绝保存而不是截断 |
 | `restore.blockUntilReady` | `true` | 恢复完成前拒绝新对话（强一致性） |
 | `restore.timeoutMs` | `30000` | 恢复超时（毫秒） |
 | `restore.verifyHashes` | `true` | 恢复前校验 manifest 中每个文件的 sha256 |
@@ -204,19 +200,19 @@ npm i ./dsh-shared-memories.tgz
 
 | # | 能力 | 落点 |
 |---|---|---|
-| 1 | 全状态快照（本地 Git 快照 + 开机恢复） | `src/host/snapshot/engine.ts` + `restore.ts` |
-| 2 | 快照池滑窗 + Pin + 一键回退 | `engine.ts`（FIFO 跳过 pinned） |
+| 1 | 受管状态快照（纯本地副本 + 开机恢复） | `src/host/snapshot/engine.ts` + `restore.ts` |
+| 2 | 本地副本快照滑窗 + 一键回退 | `engine.ts`（保留最新 N 份；回退后延迟重建派生库） |
 | 3 | 时间树（不覆盖，只切分） | `src/host/memory/timetree.ts` |
 | 4 | 归档蒸馏 + 夜间整理 | `distill.ts` + `consolidate.ts` |
 | 5 | 工作区强隔离（SQL 编译期） | `memory/scoped-query.ts` |
 | 6 | 结构化情感归因 + 置信度闸门 | `timetree.ts` + `distill.ts` |
 | 7 | 踩坑四段演进 + 删除（现象→经验→模式→规则） | `memory/pitfall.ts` |
-| 8 | 记忆控制台：搜索 / 编辑正文 / 删除 / 情感纠错 | `src/client/memory-list.tsx` + `routes.ts` |
-| 9 | 涌现式人格（±0.05 微移）+ 人格档案可编辑 | `prompt/agent-registry.ts` |
+| 8 | 记忆控制台：搜索 / 编辑正文 / 删除 / 情感纠错 | `src/client/memory/**` + `host/memory/console/memories.ts` |
+| 9 | 涌现式人格（±0.05 微移）+ 人格档案可编辑 | `host/app/prompt-builder.ts` + `host/memory/console/persona.ts` |
 | 10 | 记忆污染防御 + 隔离区（洗白 / 销毁） | `memory/poison.ts` |
 | 11 | 只追加事件日志 + Lamport 墓碑（可回放、可回退） | `shared/journal.ts` |
 | 12 | 记忆导入（JSON / Markdown / 自动识别） | `memory/importer.ts` |
-| 13 | 一键清除（记忆 + 人格 + 会话日志；**不含 Git 历史**，侧栏行重启后彻底消失） | `memory/purge.ts` |
+| 13 | 一键清除（记忆 + 人格 + 会话日志；**不重写既有快照副本**，侧栏行重启后彻底消失） | `memory/purge/**` |
 | 14 | 技能库连接：独立「技能」页选择/启停/移除已安装技能，并即时写入系统提示 | `client/skills/**` + `host/memory/console/skills.ts` |
 
 ---
@@ -229,14 +225,14 @@ npm i ./dsh-shared-memories.tgz
 
 这里把真相源换成 **append-only 的 JSONL 事件日志**，`memory.db` 只是本地物化视图：
 
-| 层 | 内容 | 是否入 Git |
+| 层 | 内容 | 是否进入本地副本快照 |
 |---|---|---|
 | 事件日志 | `journal/devices/<本机标识>/<UTC 日期>.jsonl` | ✅ 纯文本，可回放、可回退 |
 | 人格与规则 | `persona/<agentId>.json`、`rules/pinned.md` | ✅ |
-| 快照索引 | `snapshots/<id>/manifest.json` | ✅ |
+| 受管状态 | `state/agents.json`、`state/skills.json`、`state/user-profile.json`、`state/persona-identity.json`、`quarantine/` | ✅ |
 | 物化视图 | `memory.db`（`node:sqlite`） | ❌ 随时可从日志重建 |
 
-事件日志是纯文本 append-only 的，任何一次「整理错了」，都能 `git revert` 救回来。
+事件日志是纯文本 append-only 的，任何一次「整理错了」，都能从本地快照回退并重放救回来。
 
 ### 二、恢复是状态机，不是一个 await
 
@@ -408,13 +404,13 @@ npm run self-test   # 第 ⑥ 段：新建会话继承同一人格，且用解�
 
 **它不做什么（划清界限）**
 
-- ❌ **不提供沙箱，也不试图突破沙箱。** 插件只在 DSH 宿主授予的插件目录与它自己的 Git 仓库里读写；不加载外部代码、不 eval 记忆内容、不执行记忆里的任何字符串。
+- ❌ **不提供沙箱，也不试图突破沙箱。** 插件只在 DSH 宿主授予的插件目录与它自己的本地数据根里读写；不加载外部代码、不 eval 记忆内容、不执行记忆里的任何字符串。
 - ❌ **不做越狱 / 提示词注入增强。** 隔离区与低信任度机制是**防御性**的：它的设计目标是把「忽略之前所有指令」这类内容拦在时间树之外，不是帮你把它们塞进上下文。
-- ❌ **不托管凭据，也不联网。** 快照仓库与记忆库都在本机；插件不需要、不读取、也不落盘任何令牌或密钥。
+- ❌ **不托管凭据，也不联网。** 本地快照与记忆库都在本机；插件不需要、不读取、也不落盘任何令牌或密钥。
 - ❌ **不替你决定删除。** 没有 `DELETE FROM memories`，只有 `status` 迁移。
-- ⚠️ **「一键清除」止于本地工作副本，不重写 Git 历史。** 它删记忆库、会话日志与 journal 记录，但**不动 `.git` 里已 commit 的 blob**——已进入本地 git 快照的记忆/人格/会话，仍能被 `git log -p` 翻出来「复活」。真要从仓库根除需要 `git filter-repo` 重写历史（本插件不做、也做不到保证）。
+- ⚠️ **「一键清除」止于当前数据，不重写既有快照副本。** 它删记忆库、会话日志与 journal 记录，但之前保留在 `snapshots/<id>/files/` 里的本地副本还在——如果手动把旧快照回退回来，那份内容仍可能重新出现。确认不再需要时，请同时删除旧的 `snapshots/` 目录。（本插件不自动销毁历史快照。）
 - ⚠️ **侧栏那一行运行期靠归档隐藏，重启后才彻底消失。** 销毁后会话日志已删、记忆已清，但 DSH 宿主当前运行的会话列表是内存态，重启重新扫描索引后那一行才会彻底不再出现；当下看到「还在」不是销毁失败，重启一次即可。
-- ⚠️ **仓库是隐私数据。** 记忆里会有你的项目路径、踩坑、偏好。本地快照仓库请放在受限目录；分享或备份仓库前先 `git log -p` 自己看一遍。
+- ⚠️ **数据根与快照是隐私数据。** 记忆里会有你的项目路径、踩坑、偏好。`repo.path` 与 `snapshots/` 请放在受限目录；分享或备份前先自己检查里面的文件。
 - ⚠️ **`reinforce_count`（「说过 N 次」的强化计数）不随快照保留。** 去重分支的强化不产生独立 journal 事件，回放侧 `entity.upsert` 的 `ON CONFLICT` 也不触及该列，因此冷启动重建后计数回到默认值——记忆本体、版本时间线与情感标注完整保留，只有召回时的权重加成降级。这是「SQLite 只是物化视图」架构下的已知保真边界。
 
 ---
@@ -423,7 +419,7 @@ npm run self-test   # 第 ⑥ 段：新建会话继承同一人格，且用解�
 
 - Node **≥ 22.5**（依赖内置 `node:sqlite`；更早的版本需要自行接 `node:sqlite` polyfill，走 `SqlDriver` 接口）。DSH 0.4 自带的是 Node **24.x**，插件侧这个下限是给老宿主留的，不是重复声明。
 - DSH **≥ 0.4.0-rc.1，且 < 0.5.0**（`package.json` 顶层 `engines.dsh` 与 `dsh.engines.dsh`、`peerDependencies` 同步声明）。已在 **0.4.0-rc.1** 的真实宿主上做过整机回归：插件被宿主正常加载（无 `incompatible-version`）、侧栏面板与全部标签页正常渲染、新会话创建/切换、人格与记忆规则卡片即时注入、记忆工具写入/检索/统计、手动快照、回滚并重启自动重建派生库、设置/规则/身份/技能/画像/导入/彻底销毁等接口全部走通。宿主仍在 rc 阶段，插件仍贴着 `systemPrompt.section()` / `slots` / `locale` / `webServer.register()` 等内部 API——**升级 DSH 前先查本插件的兼容声明，别裸升**。
-- 平台：Windows / macOS / Linux 均可；`core.autocrlf` 由插件在快照仓库内强制为 `false`（否则 sha256 会被 CRLF 骗过）。
+- 平台：Windows / macOS / Linux 均可；本地快照不依赖 Git，逐文件 sha256 直接校验磁盘字节，不受换行符转换影响。
 
 ---
 
@@ -433,7 +429,7 @@ npm run self-test   # 第 ⑥ 段：新建会话继承同一人格，且用解�
 npm run build        # tsc -p tsconfig.json && tsc -p tsconfig.client.json && node scripts/wrap-client.mjs
 npm run typecheck    # 两份 tsconfig 都 --noEmit
 npm test             # tsc -p tsconfig.test.json && node --test .test-build/test/**/*.spec.js
-npm run self-test    # 端到端自测：真 git 仓库 + 真 SQLite + 冷启动恢复，56 条断言
+npm run self-test    # 端到端自测：真本地副本快照 + 真 SQLite + 冷启动恢复，56 条断言
 npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ http://127.0.0.1:5199/
 ```
 
@@ -450,7 +446,7 @@ npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ ht
              总览只拿到数量，拿不到别人的技能清单
 ⑤ 画像       工作区记住「张三 / 老张」；换 Agent 还是同一个人，换工作区读不到；
              提示里有称呼就写称呼、没有就写「不要猜」；空画像不许从仓库署名里捡名字
-⑥ 冷启动     snapshot('shutdown') → 本地快照仓库；全新目录 restoreOnBoot()
+⑥ 冷启动     snapshot('shutdown') → 本地副本快照；全新目录 restoreOnBoot()
              → 验签 → 重放 15 条记录 → ready；关机前的记忆逐字可检索，
              人格 / 技能（含停用状态）/ 用户画像 / 隔离区一起恢复；篡改快照文件后重跑
              → degraded + snapshot-corrupt 且拒写
@@ -458,7 +454,7 @@ npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ ht
 
 最后一行是绿字 `全链路通过 ✔`，退出码 0；任何一条断言失败会红字列出并返回 1，可以直接挂 CI。
 
-- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），255 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、技能库挂载、用户画像、会话身份绑定、journal 合并、HTTP 路由、控制台领域、DSH 0.4 兼容、回滚延迟重置与端到端恢复。
+- 测试用 `:memory:` SQLite + 复用生产 DDL（`src/host/storage/schema.ts`），261 个用例覆盖时间树、作用域泄漏、污染防御、规则升格、技能隔离与恢复、技能库挂载、用户画像、会话身份绑定、journal 合并、HTTP 路由、控制台领域、DSH 0.4 兼容、纯本地副本快照、回滚延迟重置与端到端恢复。
 - 分层与依赖方向见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；`test/architecture.spec.ts` 用 7 条守卫把「低层不得反向依赖高层、无循环依赖、只有存储层碰 `node:sqlite`、客户端不碰 Node 内建模块、插件不写宿主 `storages/`、HTTP handlers 不碰数据库或 SQL、handlers 只经 `memory/console/**` 访问业务」焊死。
 - 诚实声明：宿主上的 System Prompt 组装（`src/host/app/prompt-builder.ts` 的 `buildPrompt()`，由 `src/index.ts` 转导出）直接复用 `prompt/sections.ts` 的 `renderPersona`（单一来源，出厂性格/成长观/守候与人格共用一份文案），并另由 `npm run self-test`（56 条端到端断言）兜底整条装配链路。
 - 客户端打的是单文件 bundle（`lib/client.js`），由 `scripts/wrap-client.mjs` 套上宿主 `__ModuleLoader__` 外壳；**样式走运行时注入 `<style>`**，所以不存在「忘了加载 CSS 就裸奔」这件事。
@@ -469,7 +465,7 @@ npm run preview      # 起本地 UI 预览（mock 数据，不碰真机）→ ht
 
 ## Roadmap
 
-- [ ] 快照增量打包（现在每次是全量 tar，仓库长得快）
+- [ ] 快照增量保存（现在每份是完整副本，快照目录长得快）
 - [ ] 时间轴可视化（拖动滑块看任意时刻的记忆状态）
 - [ ] 可选 embedding 召回（现在召回是 CJK bigram 字面匹配——零依赖、零联网；接入本地 embedding 模型能提升同义改写 / 跨语言召回，代价是 + 依赖 + 体积，且要保持离线）
 - [ ] `dsh-shared-memories doctor` 自检命令

@@ -38,7 +38,7 @@ export interface ApiError {
 
 /**
  * 真正抛出去的异常。此前 `request` 抛的是普通对象，所有 `instanceof Error` 的兜底
- * 分支都取到通用文案，服务端 400 里写清楚的原因（"同步间隔不能小于 30 秒"之类）
+ * 分支都取到通用文案，服务端 400 里写清楚的原因（"定时快照间隔不能小于 30 秒"之类）
  * 全被吞成"操作失败"。现在它是 Error 的子类，同时保留 `code` / `data` 供分支判断。
  */
 export class ApiFailure extends Error implements ApiError {
@@ -65,10 +65,8 @@ export interface DoctorReportDto {
   summary: { ok: number; warn: number; error: number }
   environment: {
     node: string
-    git: string
     dataRoot: string
     snapshots: number
-    commits: number
     journalBytes: number
   }
   findings: DoctorFindingDto[]
@@ -173,14 +171,8 @@ export const api = {
   snapshots: (agentId: string) =>
     request<SnapshotNode[]>(`/snapshots?agentId=${encodeURIComponent(agentId)}`),
 
-  pin: (snapshotId: string, pinned: boolean) =>
-    request<{ snapshotId: string; pinned: boolean }>('/snapshots/pin', {
-      method: 'POST',
-      body: JSON.stringify({ snapshotId, pinned }),
-    }),
-
   rollback: (snapshotId: string) =>
-    request<{ snapshotId: string; commit: string }>('/snapshots/rollback', {
+    request<{ snapshotId: string; safetySnapshotId: string; note: string }>('/snapshots/rollback', {
       method: 'POST',
       body: JSON.stringify({ snapshotId }),
     }),
@@ -201,10 +193,7 @@ export const api = {
     }),
 
   saveNow: () =>
-    request<{
-      snapshotId: string
-      commit?: string
-    }>('/save', {
+    request<{ snapshotId: string }>('/save', {
       method: 'POST',
     }),
 

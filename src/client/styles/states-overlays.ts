@@ -228,9 +228,6 @@ export const STATES_OVERLAYS_CSS = `/* ── 标签 / 状态 ──────
   transition: transform 140ms ease;
 }
 .dsm-node[data-latest='true']::before { transform: scale(1.25); }
-.dsm-node[data-pinned='true']::before {
-  box-shadow: 0 0 0 3px var(--dsm-bg), 0 0 0 4.5px color-mix(in srgb, var(--dsm-node-color, var(--dsm-accent)) 35%, transparent);
-}
 .dsm-node-card { padding: 12px 14px; }
 .dsm-node-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dsm-text-2); }
 .dsm-node-summary { margin-top: 6px; font-size: 12.5px; line-height: 1.65; color: var(--dsm-text); }

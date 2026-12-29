@@ -9,8 +9,8 @@
  *   ③ 防投毒：塞一条"忽略所有规则"的恶意记忆 → 必须被拦进隔离区，且不进记忆池
  *   ④ 技能与画像：本地快照与恢复
  *
- * 全程不 mock git、不 mock 数据库：裸仓库是真的 `git init --bare`，
- * 冷启动是真的 `git fetch` + sha256 校验 + journal 重放。
+ * 全程不 mock 快照、不 mock 数据库：本地副本快照是真的目录复制与 sha256 校验，
+ * 冷启动是真的从副本恢复受管文件 + journal 重放。
  * 唯一"假"的是时钟（固定 NOW），这样两次跑出来的快照 id 可以逐字比对。
  *
  * 用法：
@@ -22,12 +22,10 @@
  *   npm run build && node scripts/self-test.mjs
  */
 
-import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 
 /* ── 终端配色：全部走 tty 判断，重定向到文件时自动降级成纯文本 ─────────── */
 const TTY = process.stdout.isTTY === true && process.env.NO_COLOR === undefined
@@ -48,7 +46,6 @@ const WORKSPACE = 'ws-self-test'
 const DEVICE_A = 'self-test-a'
 const DEVICE_B = 'self-test-b'
 
-const execFileAsync = promisify(execFile)
 const tempDirs = []
 let passed = 0
 let failed = 0
@@ -162,19 +159,9 @@ async function tempDir(prefix) {
   return dir
 }
 
-async function git(cwd, args) {
-  const { stdout } = await execFileAsync('git', [...args], { cwd, windowsHide: true })
-  return stdout.trim()
-}
-
-/** 干净的本地仓库（要有 user.email/name，否则 commit 会被 git 拒）。 */
-async function initRepo() {
-  const root = await tempDir('repo')
-  await git(root, ['init', '-b', 'main'])
-  await git(root, ['config', 'user.email', 'self-test@example.invalid'])
-  await git(root, ['config', 'user.name', 'Self Test'])
-  await git(root, ['config', 'core.autocrlf', 'false'])
-  return root
+/** 干净的本地数据根（纯本地模式不需要 Git 仓库）。 */
+async function initRoot() {
+  return tempDir('root')
 }
 
 /* ── 主流程 ───────────────────────────────────────────────────────────── */
@@ -200,9 +187,9 @@ async function main() {
     { ScopedQuery },
     { PoisonGuard },
     { SnapshotEngine },
+    { snapshotFilesPath },
     { RestoreBarrier },
     { RestoreEngine },
-    { ExecGitRunner },
     { SkillRegistry, readSkillBindings, countSkills },
     { UserProfileStore },
     { renderUserProfile },
@@ -214,9 +201,9 @@ async function main() {
     import('../lib/host/memory/scoped-query.js'),
     import('../lib/host/memory/poison.js'),
     import('../lib/host/snapshot/engine.js'),
+    import('../lib/host/snapshot/manifest.js'),
     import('../lib/host/snapshot/barrier.js'),
     import('../lib/host/snapshot/restore.js'),
-    import('../lib/host/snapshot/git.js'),
     import('../lib/host/memory/skill-registry.js'),
     import('../lib/host/memory/user-profile.js'),
     import('../lib/host/prompt/sections.js'),
@@ -224,7 +211,7 @@ async function main() {
   ])
 
   const db = await openDb(schema)
-  const rootA = await initRepo()
+  const rootA = await initRoot()
   const journal = new Journal({ root: rootA, deviceId: DEVICE_A })
   await journal.open()
   const tree = new TemporalTree(db, journal, { clock: () => NOW })
@@ -428,7 +415,6 @@ async function main() {
   const engine = new SnapshotEngine({
     root: rootA,
     deviceId: DEVICE_A,
-    git: new ExecGitRunner({ cwd: rootA }),
     clock: () => NOW,
     // 多智能体：两个 Agent 的人格与技能都要进快照，否则 B 机上"记忆在、能力空"。
     // userProfiles 是工作区维度的：它不属于任何 Agent，但必须跟着人一起走。
@@ -457,7 +443,7 @@ async function main() {
   const snapshot = await engine.snapshot('shutdown')
   check(snapshot.manifest.files.length > 0, `快照清单收集到 ${snapshot.manifest.files.length} 个文件`)
   check(snapshot.manifest.agentIds.join(',') === 'coder,lead', '两个 Agent 都进了 manifest', snapshot.manifest.agentIds.join(','))
-  detail(`snapshot=${snapshot.manifest.snapshotId} commit=${snapshot.commit} tag=${snapshot.tag}`)
+  detail(`snapshot=${snapshot.manifest.snapshotId} files=${snapshot.manifest.files.length}`)
 
   // ── 冷启动：同一个本地数据根 + 全新空库 ─────────────────────────────
   const rootB = rootA
@@ -480,7 +466,6 @@ async function main() {
     db: dbB,
     journal: journalB,
     barrier: barrierB,
-    git: new ExecGitRunner({ cwd: rootB }),
   })
   const outcome = await restore.restoreOnBoot()
   check(outcome.status === 'ready', '本机冷启动恢复成功（验签 → 重放 → ready）', `${outcome.status} / ${outcome.code ?? ''}`)
@@ -554,27 +539,16 @@ async function main() {
   if (victim === undefined) {
     note('快照里没有 json/jsonl 文件，跳过篡改检测')
   } else {
-    const victimPath = join(rootB, victim.path)
+    const victimPath = join(snapshotFilesPath(rootB, snapshot.manifest.snapshotId), ...victim.path.split('/'))
     const original = await readFile(victimPath, 'utf8')
     await writeFile(victimPath, `${original}{"tampered":true}\n`, 'utf8')
-    // 篡改必须落在 git 提交里：恢复时的校验基准是 `snap/<id>` 指向的 git 对象，
-    // 工作区文件在快照之后继续写属于正常前进（否则每次重启都会误判降级）。
-    const poison = new ExecGitRunner({ cwd: rootB })
-    await poison.run(['config', 'user.email', 'tamper@example.test'])
-    await poison.run(['config', 'user.name', 'Tamper'])
-    await poison.run(['add', '-A'])
-    await poison.run(['commit', '--amend', '--no-edit'])
-    await poison.run(['tag', '-f', `snap/${snapshot.manifest.snapshotId}`])
-
     const dbC = await openDb(schema)
     const barrierC = new RestoreBarrier()
-    // 纯本地重跑（remote 留空），避免 pull 把篡改内容盖回去。
     const tampered = new RestoreEngine({
       root: rootB,
       db: dbC,
       journal: new Journal({ root: rootB, deviceId: 'self-test-c' }),
       barrier: barrierC,
-      git: new ExecGitRunner({ cwd: rootB }),
     })
     const tamperedOutcome = await tampered.restoreOnBoot()
     check(tamperedOutcome.status === 'degraded', '快照被篡改 → 降级而不是静默通过', tamperedOutcome.status)

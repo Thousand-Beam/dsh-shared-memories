@@ -78,12 +78,11 @@ export interface MemoriesApiDeps {
    * 0.4 没有该方法，改由宿主按 WebRoute.auth 在进入 handler 前拦截。
    */
   readonly connection?: ConnectionLike
-  /** 手动保存：走 SnapshotEngine.snapshot('manual')。 */
+  /** 手动保存：走 SnapshotEngine.snapshot('manual')，返回本地副本快照 id。 */
   saveNow(): Promise<{
     snapshotId: string
-    commit?: string
   }>
-  /** doctor 自检：检查 Node/Git/身份/仓库/快照/CRLF/时钟/权限，返回结构化报告。 */
+  /** doctor 自检：检查 Node/数据根/本地快照/权限，返回结构化报告。 */
   doctor?(): Promise<DoctorReport>
   /** 读设置页的四个可改项：生效值 + 配置文件基线 + 哪些被覆盖过。 */
   readSettings?(): SettingsPayload

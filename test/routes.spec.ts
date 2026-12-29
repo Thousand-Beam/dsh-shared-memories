@@ -12,13 +12,11 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { promisify } from 'node:util'
 
 import {
   API_PREFIX,
@@ -32,7 +30,6 @@ import { SessionPolicyStore } from '../src/host/memory/session-policy.js'
 import { TemporalTree } from '../src/host/memory/timetree.js'
 import { RestoreBarrier } from '../src/host/snapshot/barrier.js'
 import { SnapshotEngine } from '../src/host/snapshot/engine.js'
-import { ExecGitRunner } from '../src/host/snapshot/git.js'
 import type { Config } from '../src/config.js'
 import { Journal } from '../src/shared/journal.js'
 import type { Scope } from '../src/shared/scope.js'
@@ -50,12 +47,6 @@ import { openTestDb, tempRoot } from './helpers/db.js'
 const NOW = Date.UTC(2026, 0, 15, 4, 0, 0)
 const WORKSPACE = 'ws-routes'
 const AGENT = 'lead'
-
-const execFileAsync = promisify(execFile)
-async function git(cwd: string, args: readonly string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', [...args], { cwd, windowsHide: true })
-  return stdout.trim()
-}
 
 type Route = Parameters<WebServerLike['register']>[0]
 
@@ -163,9 +154,6 @@ async function makeHarness(
   if (!db) return undefined
 
   const root = await tempRoot(t, 'routes-')
-  await git(root, ['init', '-b', 'main'])
-  await git(root, ['config', 'user.email', 'routes@example.test'])
-  await git(root, ['config', 'user.name', 'Routes Test'])
 
   const journal = new Journal({ root, deviceId: 'dev-routes' })
   await journal.open()
@@ -210,7 +198,6 @@ async function makeHarness(
   const engine = new SnapshotEngine({
     root,
     deviceId: 'dev-routes',
-    git: new ExecGitRunner({ cwd: root }),
     clock: () => NOW,
     collectState: () => ({
       agents: [{ agentId: AGENT, workspaceIds: [WORKSPACE], persona: { name: '大肥鱼', age: 11 }, sessions: ['sess-1'] }],
@@ -236,10 +223,7 @@ async function makeHarness(
     connection: options.connection,
     saveNow: async () => {
       const result = await engine.snapshot('manual')
-      return {
-        snapshotId: result.manifest.snapshotId,
-        commit: result.commit,
-      }
+      return { snapshotId: result.manifest.snapshotId }
     },
     importMemories: async (input: { content: string }) => ({
       parsed: 1,
@@ -557,7 +541,7 @@ test('POST /quarantine/destroy：销毁只改状态、不重开版本、幂等�
   assert.equal(missing.body.error?.code, 'not-found')
 })
 
-test('POST /snapshots/pin|rollback：越界快照 id 一律 404 snapshot-not-found', async (t) => {
+test('POST /snapshots/rollback：越界快照 id 返回 404 snapshot-not-found；旧的 pin 端点已删除', async (t) => {
   const h = await makeHarness(t)
   if (!h) return
 
@@ -566,7 +550,7 @@ test('POST /snapshots/pin|rollback：越界快照 id 一律 404 snapshot-not-fou
     body: { snapshotId: 'snap_missing', pinned: true },
   })
   assert.equal(pin.status, 404)
-  assert.equal(pin.body.error?.code, 'snapshot-not-found')
+  assert.equal(pin.body.error?.code, 'not-found')
 
   const rollback = await call(h.base, '/snapshots/rollback', {
     method: 'POST',
@@ -576,18 +560,11 @@ test('POST /snapshots/pin|rollback：越界快照 id 一律 404 snapshot-not-fou
   assert.equal(rollback.body.error?.code, 'snapshot-not-found')
 })
 
-test('D-21：恢复未就绪时 rollback/pin 被 assertWritable 拦住（423）', async (t) => {
+test('D-21：恢复未就绪时 rollback 被 assertWritable 拦住（423）', async (t) => {
   const h = await makeHarness(t, { ready: false })
   if (!h) return
 
   // 修复前 rollback/pin 不调 assertWritable，恢复期也能执行，与 RestoreEngine 并发读写。
-  const pin = await call(h.base, '/snapshots/pin', {
-    method: 'POST',
-    body: { snapshotId: 'snap_x', pinned: true },
-  })
-  assert.equal(pin.status, 423)
-  assert.equal(pin.body.error?.code, 'restore-blocked')
-
   const rollback = await call(h.base, '/snapshots/rollback', {
     method: 'POST',
     body: { snapshotId: 'snap_x' },
@@ -596,7 +573,7 @@ test('D-21：恢复未就绪时 rollback/pin 被 assertWritable 拦住（423）'
   assert.equal(rollback.body.error?.code, 'restore-blocked')
 })
 
-test('快照链路：保存 → 列表 → 钉住 → 回退并产生新 commit', async (t) => {
+test('快照链路：保存本地副本 → 列表 → 回退并产生保护快照', async (t) => {
   const h = await makeHarness(t)
   if (!h) return
 
@@ -610,31 +587,24 @@ test('快照链路：保存 → 列表 → 钉住 → 回退并产生新 commit'
   assert.equal(list.body.data?.[0]?.snapshotId, snapshotId)
   assert.equal(list.body.data?.[0]?.trigger, 'manual')
 
-  const pinned = await call(h.base, '/snapshots/pin', { method: 'POST', body: { snapshotId, pinned: true } })
-  assert.equal(pinned.status, 200)
-  const relisted = await call<SnapshotNode[]>(h.base, '/snapshots')
-  assert.equal(relisted.body.data?.[0]?.pinned, true, 'Pin 之后列表要能看出来')
+  assert.equal('pinned' in (list.body.data?.[0] ?? {}), false, '本地副本快照不再暴露钉住字段')
+  assert.equal('commit' in (list.body.data?.[0] ?? {}), false, '纯本地模式不再暴露 Git commit')
+  assert.equal('tag' in (list.body.data?.[0] ?? {}), false, '纯本地模式不再暴露 Git tag')
 
-  // 先弄脏工作区，否则"回退"没有任何东西可提交，测试会假绿。
-  // v0.6.0 起状态文件按设备分目录：state/<deviceId>/agents.json。
+  // 先改动受管文件，否则回退测试会假绿。状态文件按设备分目录。
   const agentsFile = join(h.root, 'state', 'dev-routes', 'agents.json')
   const before = await readFile(agentsFile, 'utf8')
   await writeFile(agentsFile, `${before}\n`, 'utf8')
 
-  const rolled = await call<{ commit: string }>(h.base, '/snapshots/rollback', {
+  const rolled = await call<{ snapshotId: string; safetySnapshotId: string; note: string }>(h.base, '/snapshots/rollback', {
     method: 'POST',
     body: { snapshotId },
   })
   assert.equal(rolled.status, 200)
-  assert.ok((rolled.body.data?.commit ?? '').length >= 7, '回退必须留下一个新 commit')
-  // 比对前统一换行：Windows 上 git checkout 会按 core.autocrlf 把工作区写成 CRLF，
-  // 而 blob 里是 LF。这不是回退失败，是行尾策略——不归一化只会测出平台差异。
+  assert.ok((rolled.body.data?.safetySnapshotId ?? '').length > 0, '回退前应自动保存保护快照')
+  assert.match(rolled.body.data?.note ?? '', /重启 DSH/, '应提示重启后重建派生库')
   const restored = await readFile(agentsFile, 'utf8')
-  assert.equal(
-    restored.replace(/\r\n/g, '\n'),
-    before.replace(/\r\n/g, '\n'),
-    '文件内容必须被恢复到快照那一刻',
-  )
+  assert.equal(restored, before, '文件内容必须被恢复到快照那一刻')
 })
 
 test('GET/POST /persona、GET /rules、未知路径 404', async (t) => {

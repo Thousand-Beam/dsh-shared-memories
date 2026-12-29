@@ -11,7 +11,7 @@ export type NavItem = { key: ViewKey; label: string; hint: string }
 
 export const NAV: ReadonlyArray<NavItem> = [
   { key: 'memory', label: '记忆总览', hint: '查看、搜索与筛选这个 Agent 记住的事' },
-  { key: 'snapshots', label: '快照时间轴', hint: '找回旧版本、钉住不想被清理的存档' },
+  { key: 'snapshots', label: '快照时间轴', hint: '找回旧版本的本机快照' },
   { key: 'rules', label: '规则与人格', hint: '编辑人格，把踩坑逐级升格成规则' },
   { key: 'skills', label: '技能', hint: '给这个 Agent 绑定技能，管理启用状态与提示词注入' },
   { key: 'quarantine', label: '隔离区', hint: '处理被拦下的可疑记忆' },

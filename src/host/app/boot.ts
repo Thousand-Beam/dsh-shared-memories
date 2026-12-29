@@ -1,5 +1,5 @@
 /**
- * boot 编排：开库 → 迁移 → 身份回填 → Journal → TemporalTree → PoisonGuard → git →
+ * boot 编排：开库 → 迁移 → 身份回填 → Journal → TemporalTree → PoisonGuard →
  * SnapshotEngine → RestoreEngine → Importer → PitfallStore → Consolidator →
  * SkillRegistry → UserProfileStore → PersonaIdentityStore → SessionPolicyStore →
  * 孤儿归并 → DistillService → DistillCursor → restoreOnBoot →（ready 时）
@@ -26,7 +26,6 @@ import { TemporalTree } from '../memory/timetree.js'
 import { UserProfileStore } from '../memory/user-profile.js'
 import type { RestoreBarrier } from '../snapshot/barrier.js'
 import { applyPendingDerivedReset, SnapshotEngine } from '../snapshot/engine.js'
-import { ExecGitRunner } from '../snapshot/git.js'
 import { RestoreEngine } from '../snapshot/restore.js'
 import { migrate, SCHEMA_VERSION } from '../storage/schema.js'
 import { openSqliteDriver } from '../storage/sqlite-driver.js'
@@ -80,19 +79,13 @@ export async function boot(
       onWarn: warn,
     })
 
-    const git = new ExecGitRunner({ cwd: root, timeoutMs: config.repo.timeoutMs })
     runtime.snapshots = new SnapshotEngine({
       root,
       deviceId,
-      git,
       schemaVersion: SCHEMA_VERSION,
       keep: config.snapshot.keep,
-      pinProtected: config.snapshot.pinProtected,
       maxBytes: config.snapshot.maxBytes,
-      authorName: config.repo.authorName,
-      authorEmail: config.repo.authorEmail,
       onWarn: warn,
-      // D-03：rollback 追加截断墓碑需要 journal 引用。
       journal,
       collectState: () => ({
         agents: collectAgents(runtime),
@@ -106,7 +99,6 @@ export async function boot(
       db,
       journal,
       barrier,
-      git,
       onWarn: warn,
       allowMissingSnapshot: true,
     })

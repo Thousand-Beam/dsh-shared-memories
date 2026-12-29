@@ -132,9 +132,6 @@ export interface SnapshotNode {
   createdAt: number
   device: string
   trigger: 'interval' | 'idle' | 'shutdown' | 'manual' | 'pre-rollback'
-  commit?: string
-  tag?: string
-  pinned: boolean
   summary: string
   files: number
   bytes: number

@@ -105,7 +105,7 @@ export interface ConsoleState {
   memories: MemoryCard[]
   snapshots: SnapshotNode[]
   quarantine: QuarantineItem[]
-  /** 快照池轮转保留数量（来自 bootstrap，用于文案而非自算）。 */
+  /** 本机副本快照的保留数量（来自 bootstrap，用于文案而非自算）。 */
   snapshotKeep: number
   /** 是否允许跨 Agent 检索（宿主开关，关掉时前端不该给入口）。 */
   allowGlobalSearch: boolean
@@ -137,7 +137,7 @@ export const INITIAL_STATE: ConsoleState = {
   memories: [],
   snapshots: [],
   quarantine: [],
-  snapshotKeep: 5,
+  snapshotKeep: 3,
   allowGlobalSearch: false,
   workspaceId: '',
   deviceId: '',

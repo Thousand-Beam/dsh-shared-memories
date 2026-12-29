@@ -91,7 +91,7 @@ export function createSnapshotCoordinator(
         return undefined
       }
       // 写闸门：先让已排队的 journal 写入落盘，再在闸门内完成 capture→commit，
-      // 防止 manifest 里的 sha256 与 git add -A 实际提交的磁盘内容脱节。
+      // 防止清单里的 sha256 与副本实际读到的磁盘内容脱节。
       const journal = runtime.journal
       try {
         if (journal) await journal.flush()
@@ -106,7 +106,7 @@ export function createSnapshotCoordinator(
           runtime.lastSnapshotAt = Date.now()
           runtime.journalPrint = await journalPrint()
           host.logger?.info?.(
-            `[shared-memories] 快照完成 ${result.tag}（${result.manifest.totals.files} 个文件）`,
+            `[shared-memories] 快照完成 ${result.manifest.snapshotId}（${result.manifest.totals.files} 个文件）`,
           )
           return result
         })

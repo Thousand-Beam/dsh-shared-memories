@@ -35,7 +35,7 @@ interface SettingsDto {
 
 /** 把生效值同步进 store，免得侧栏/徽标还显示 bootstrap 时的旧数。 */
 function badgePatch(next: SettingsDto): { snapshotKeep: number; allowGlobalSearch: boolean } {
-  const keep = next.values['snapshot.keep'] ?? next.baseline['snapshot.keep'] ?? 5
+  const keep = next.values['snapshot.keep'] ?? next.baseline['snapshot.keep'] ?? 3
   const global =
     next.values['isolation.allowGlobalSearch'] ?? next.baseline['isolation.allowGlobalSearch'] ?? false
   return { snapshotKeep: Number(keep), allowGlobalSearch: global === true }

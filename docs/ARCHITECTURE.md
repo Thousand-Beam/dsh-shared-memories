@@ -1,13 +1,13 @@
 # dsh-shared-memories 架构与分层
 
-> 适用版本：v0.6.21 起。这份文档回答三个问题：**东西都在哪、谁可以依赖谁、新功能该放哪。**
+> 适用版本：v0.6.22 起。这份文档回答三个问题：**东西都在哪、谁可以依赖谁、新功能该放哪。**
 > 约束不是口头约定，`test/architecture.spec.ts` 会逐条检查，违反了 `npm test` 直接红。
 
 ## 一、一句话
 
 插件是一个**纯本地**的长期记忆底座：
 
-- **状态**只存在两处：数据根里的 `memory.db`（SQLite，schema v9）和 `journal` 追加日志；`git` 只负责把数据根打成快照、打 tag、必要时回滚（**没有远端、没有同步**）。
+- **状态**只存在两处：数据根里的 `memory.db`（SQLite，schema v9）和 `journal` 追加日志；快照层只是把数据根里的受管文件复制成带 sha256 manifest 的本地副本，必要时整目录回退（**不依赖 Git，没有 commit/tag/远端/同步**）。
 - **提示词**由 `host/prompt/sections.ts` 的 `render*` 纯函数拼出来（人格 + 记忆规则卡片 + 用户画像 + 已确认规则 + 逐轮召回），由 `host/app/prompt-builder.ts` 按 Agent 缓存。
 - **控制面**是挂在 `/dsh/shared-memories` 前缀下的一组 HTTP 接口；handler 只解析请求、调领域服务、包响应，业务与 SQL 在 `host/memory/console/**`。**面板**是 `src/client/**` 打包出来的单个浏览器 bundle。
 - **组合根**只有 `src/index.ts` 一个，94 行，只做装配，不写业务。
@@ -35,8 +35,8 @@
 │ http         │ │ support     │ │ distill     │ │ snapshot                    │
 │ host/http/** │ │ config      │ │ host/distill│ │ host/snapshot/**            │
 │ router +     │ │ doctor.ts   │ │             │ │ barrier / engine / restore  │
-│ handlers/*   │ │ settings-   │ │             │ │ replay-applier / git /      │
-│ console-     │ │ overrides.ts│ │             │ │ manifest                    │
+│ handlers/*   │ │ settings-   │ │             │ │ replay-applier / manifest / │
+│ console-     │ │ overrides.ts│ │             │ │ 副本 staging / 延迟重置      │
 │ context.ts   │ │             │ │             │ │                             │
 └───────┬──────┘ └──────┬──────┘ └──────┬──────┘ └──────┬──────────────────────┘
         │               │               │               │
@@ -139,10 +139,10 @@
 | 模块 | 职责 |
 |---|---|
 | `barrier.ts` | `RestoreBarrier`：启动恢复闸门（`cold → pulling → verifying → replaying → ready / degraded`），未 ready 拒绝写入 |
-| `engine.ts` | `SnapshotEngine`：capture（收集数据根文件）→ commit（`git add -A` + commit）→ rotate（保留 N 份、给旧快照打/删 tag）；本地回滚 `rollback()`。**951 行，未拆分**：内部状态机耦合紧，保留原样。回滚不再删运行中的 `memory.db`，而是写延迟重置标记（见 §5.3）；标记未消费前拒绝新快照（`rollback-pending`） |
-| `restore.ts` | `RestoreEngine`：开机恢复 `restoreOnBoot()`、`retry()`、`verifyAndReplay()`（校验快照哈希、schema、重放 journal、回灌 JSON 状态、完整性检查） |
+| `engine.ts` | `SnapshotEngine`：capture（收集受管文件并复制到暂存目录、写 manifest v2）→ commit（校验 sha256 后整目录原子改名进 `snapshots/<id>/`）→ rotate（按时间保留最新 N 份）；本地回滚 `rollback()`（先拍保护快照，再恢复文件、截断 journal、写延迟重置标记）。标记未消费前拒绝新快照（`rollback-pending`，见 §5.3） |
+| `restore.ts` | `RestoreEngine`：开机恢复 `restoreOnBoot()`、`retry()`、`verifyAndReplay()`（校验当前本地副本的 sha256、schema、重放 journal、回灌 JSON 状态、完整性检查）；导出 `snapshotIdOf()` 兼容辅助 |
 | `replay-applier.ts` | `ReplayApplier`：逐条把 journal 记录应用到 DB（从 restore.ts 拆出，788 行） |
-| `git.ts`、`manifest.ts` | `ExecGitRunner` 与 manifest 读写 |
+| `manifest.ts` | 本地副本 manifest v2 的规范化/读写/校验辅助（manifest 与 `files/` 同目录存放，不写回工作区） |
 
 `restore.ts` 通过 `export { ReplayApplier }` 保持既有导出面（`test/purge.spec.ts`、`test/manifest-drift.spec.ts` 等依赖）。
 
@@ -162,11 +162,11 @@
 - `respond.ts`：`ok`/`sendJson`/`readJson`/`readBody`/`reqStr`/`str`/`num`（`auditId` 从 `memory/console/audit.ts` re-export）；`errors.ts`：`ApiError` 与原样保留的 HTTP 错误映射；`scope.ts`（8 行）：只剩对 `memory/console/scope.ts` 的兼容 re-export，零 SQL。
 - `routes.ts`（15 行）：**公共 barrel**，只导出 `WebServerLike, ConnectionLike, SettingsPayload, MemoriesApiDeps`（type）与 `API_PREFIX, registerRoutes, listAgents`。外部（`index.ts`/测试）只认这个路径。
 - `handlers/*`（17 个文件，共约 705 行，按域分）：`state`、`doctor`、`restore`、`save`、`memories`、`snapshots`、`quarantine`、`rules`、`persona`、`identities`、`user-profile`、`skills`、`session`、`distill`、`purge`、`settings`、`importer`。每个域导出 `方法 / 路径 / 处理函数` 定义，handler 只做「解析参数/请求体 → `barrier.assertWritable`（需要时）→ 调 `consoleContext(deps)` + `memory/console/**` 领域函数（或 deps 里的基础服务）→ 包 `{ok,data}`」；不写 SQL、不做业务判断。
-- 既有端点清单（方法 + 路径）与原 if 链一一对应：`GET /state`、`GET /doctor`、`POST /restore/retry`、`POST /save`、`GET /memories`、`POST /emotion`、`POST /memory/forget`、`POST /memory/edit`、`GET /snapshots`、`POST /snapshots/pin`、`POST /snapshots/rollback`、`GET /quarantine`、`POST /quarantine/approve`、`POST /quarantine/destroy`、`GET /rules`、`POST /rules/promote|confirm|reject|delete`、`GET /persona`、`POST /persona`、`GET /identity`、`POST /identity`、`GET /user-profile`、`POST /user-profile`、`GET /skills`、`POST /skills`、`GET /session-policy`、`POST /session-policy`、`GET /sessions`、`GET /session-policies`、`POST /distill`、`GET /distill/job`、`POST /purge`、`POST /import`、`GET /settings`、`POST /settings`。
+- 既有端点清单（方法 + 路径）：`GET /state`、`GET /doctor`、`POST /restore/retry`、`POST /save`、`GET /memories`、`POST /emotion`、`POST /memory/forget`、`POST /memory/edit`、`GET /snapshots`、`POST /snapshots/rollback`、`GET /quarantine`、`POST /quarantine/approve`、`POST /quarantine/destroy`、`GET /rules`、`POST /rules/promote|confirm|reject|delete`、`GET /persona`、`POST /persona`、`GET /identity`、`POST /identity`、`GET /user-profile`、`POST /user-profile`、`GET /skills`、`POST /skills`、`GET /session-policy`、`POST /session-policy`、`GET /sessions`、`GET /session-policies`、`POST /distill`、`GET /distill/job`、`POST /purge`、`POST /import`、`GET /settings`、`POST /settings`。`POST /snapshots/pin` 已下线（返回 404 `not-found`）。
 
 ### 4.8 support 与 config
 
-- `src/config.ts`：`Config` 的 Schema 与默认值。当前分组只剩：`repo`（path / autoInit / authorName / authorEmail / workspaceRoot / timeoutMs）、`snapshot`（keep / pinProtected / triggers{interval,idle,shutdown,manual} / includeSessionLogs / maxBytes / intervalSec / idleDebounceSec）、`restore`（blockUntilReady / timeoutMs / verifyHashes）、`isolation`、`identity`、`persona`、`poison`、`memory`。**没有 `sync`、没有 `conflict`、没有 `restore.offlinePolicy`、没有 `repo.remote/branch/deviceId`。**
+- `src/config.ts`：`Config` 的 Schema 与默认值。当前分组只剩：`repo`（path / workspaceRoot）、`snapshot`（keep=3 / triggers{interval,idle,shutdown,manual} / includeSessionLogs（兼容字段，已不读会话日志）/ maxBytes / intervalSec / idleDebounceSec）、`restore`（blockUntilReady / timeoutMs / verifyHashes）、`isolation`、`identity`、`persona`、`poison`、`memory`。**没有 Git 配置、没有 `sync`、没有 `conflict`、没有 `restore.offlinePolicy`、没有 `repo.remote/branch/deviceId/autoInit/author* /timeoutMs`，也没有 `snapshot.pinProtected`。**
 - `src/host/doctor.ts`：自检报告（读 `memory.db` 需要 `node:sqlite`，是唯一例外）；`scripts/doctor.mjs` 是 CLI 入口。
 - `src/host/settings-overrides.ts`：设置页覆盖层 `<数据根>/settings-overrides.json`；`SPECS` 只含 4 项可即时生效的设置：`snapshot.intervalSec`（自动快照间隔，秒）、`snapshot.keep`（保留份数）、`memory.consolidate.intervalMinutes`（整理间隔）、`isolation.allowGlobalSearch`（全局检索）。
 
@@ -181,7 +181,7 @@
 | `prompt-builder.ts`（424） | `buildPrompt`、`refreshPrompt`、逐轮 `recallSection` 与各类 collect/read 辅助；按 Agent 缓存提示词 |
 | `auto-distill.ts`（192） | 自动/手动提炼调度、`chunkText` 等 |
 | `api-deps.ts`（330） | `createApiDeps(...)` 组装 `MemoriesApiDeps`（把各服务方法接到 HTTP 层） |
-| `boot.ts`（217） | 异步启动恢复编排：开库 → 迁移 → Journal → TemporalTree/ScopedQuery → `RestoreEngine.restoreOnBoot()` → ready/degraded；失败 `barrier.fail('boot-failed', error)` |
+| `boot.ts`（217） | 异步启动恢复编排：`applyPendingDerivedReset`（有回滚标记才清派生库）→ 开库 → 迁移 → Journal → TemporalTree/ScopedQuery → `RestoreEngine.restoreOnBoot()` → ready/degraded；失败 `barrier.fail('boot-failed', error)` |
 | `events.ts`（352） | `registerHostEffects`：HTTP 注册、`host.on` 事件组（`agent/created`、`session/flush`、`agent/disposed` 等）、信号、清理 disposer |
 
 app 内的依赖方向：`host-bridge`（无）← `runtime`/`settings`/`snapshot-coordinator`/`prompt-builder`/`auto-distill` ← `boot`/`api-deps` ← `events` ← `index.ts`。**`events.ts` 是唯一把 `apiDeps` 与 `prompt-builder` 等接起来的地方**；`host-bridge` 不得反向 import。
@@ -224,7 +224,7 @@ index.apply()
         return registerHostEffects(...)                                        ← events.ts
      })
 boot(): applyPendingDerivedReset（有回滚标记才清派生库）→ 开 memory.db → schema.migrate() → 身份回填 backfillPersonaIdentities
-        → new Journal → TemporalTree → PoisonGuard → ExecGitRunner / SnapshotEngine / RestoreEngine
+        → new Journal → TemporalTree → PoisonGuard → SnapshotEngine / RestoreEngine
         → Importer / PitfallStore / Consolidator / SkillRegistry / UserProfileStore /
           PersonaIdentityStore / SessionPolicyStore / mergeOrphanAgents / DistillService / DistillCursor
         → RestoreEngine.restoreOnBoot()
@@ -237,19 +237,19 @@ boot(): applyPendingDerivedReset（有回滚标记才清派生库）→ 开 memo
 
 ### 5.2 快照（纯本地）
 
-`session/flush`（空闲防抖，`snapshot.idleDebounceSec`）、`agent/disposed`（去抖合并）、`SIGINT/SIGTERM`、定时器（`snapshot.intervalSec`）、手动 `POST /save` → `snapshotNow(trigger)` → `SnapshotEngine.capture → commit → rotate`。`rotate()` 只保留本地 `snapshot.keep` 份、打/删本地 tag；**没有任何远端 push 或 tag 删除操作**。快照目录名 `YYYYMMDDTHHMMSSZ-<deviceId>`（`deviceId` 仍是本地标识，来自 `resolveDeviceId('')`，用于 journal 分片与 scope）。
+`session/flush`（空闲防抖，`snapshot.idleDebounceSec`）、`agent/disposed`（去抖合并）、`SIGINT/SIGTERM`、定时器（`snapshot.intervalSec`）、手动 `POST /save` → `snapshotNow(trigger)` → `SnapshotEngine.capture → commit → rotate`。快照只打包受管文件（journal、persona/rules/skills/user-profile/identity/quarantine 等），**不读工作区会话日志、不包含 `memory.db*`**；副本放在 `snapshots/<id>/files/`，manifest v2 写各文件 sha256/大小/来源类型。`commit()` 校验暂存文件后整目录改名，失败会丢弃暂存；`rotate()` 只保留最新 `snapshot.keep`（默认 3）份。**没有 commit、tag、push 或任何 Git 子进程**。快照目录名 `YYYYMMDDTHHMMSSZ-<deviceId>` 只用于本地副本与 journal 分片定位。
 
 ### 5.3 恢复与回放
 
 `RestoreEngine.restoreOnBoot()`：
 
-1. `transition('pulling')`；
-2. `transition('verifying')` → `verifyAndReplay()`：校验最新快照文件哈希（`restore.verifyHashes`）→ `#verifySchema` → `journal.readMerged()` 全量重放 → `ReplayApplier` 应用每条记录（`persona.update`、规则、实体、墓碑、`agent.purge` 等）；
+1. `transition('verifying')`；
+2. `verifyAndReplay()`：校验最新本地副本每个文件的 sha256（`restore.verifyHashes`）→ `#verifySchema` → 把副本里的受管文件对齐到数据根（幂等覆盖）→ `journal.readMerged()` 全量重放 → `ReplayApplier` 应用每条记录（`persona.update`、规则、实体、墓碑、`agent.purge` 等）；
 3. `rehydrate/*` 从数据根 JSON 把人格/技能/画像/身份回灌 DB；
 4. `#integrityCheck` → `markReady()`；
 5. 任一步失败 → `barrier.fail(code)` → 面板显示 degraded 横幅，`POST /restore/retry` 调 `RestoreEngine.retry()` 重新走一遍。
 
-**回滚的延迟重置**：`SnapshotEngine.rollback()` 在 Windows 上不能删运行中的 SQLite 文件（被当前进程锁住）。现在回滚提交 revert 后只写延迟重置标记，不碰派生库；标记存在时 `capture()` 抛 `rollback-pending`（手动/定时/关闭快照都拒绝，避免把旧状态再拍进去）。下次启动由 `boot.ts` 在打开数据库**之前**调 `applyPendingDerivedReset(root)`：只有存在标记才清理 `memory.db*` 派生文件，随后 `journal.readMerged()` 全量重放重建；没有标记时完全不碰已有派生库。
+**回滚的延迟重置**：Windows 上不能删运行中的 SQLite 文件（被当前进程锁住）。回滚先在 `journal.withGate()` 写闸门内复制一份 `pre-rollback` 保护快照（记录 `safetySnapshotId`），把目标副本里的受管文件复制回数据根、截掉回退点之后的 journal（通过 `appendWithinGate({ op:'journal.truncate', truncateSeq, cutAt })` 写截断墓碑，**显式走内部放行，避免普通 `append` 在闸门口自等死锁**），再写 `.derived-reset-pending` 标记并返回；整个过程中不删 `memory.db*`。标记存在时 `capture()` 抛 `rollback-pending`（手动/定时/关闭快照都拒绝，HTTP `/save` 返回 400），避免把旧状态再拍进去。下次启动由 `boot.ts` 在打开数据库**之前**调 `applyPendingDerivedReset(root)`：只有存在标记才清理 `memory.db*` 派生文件及 WAL/SHM，随后 `journal.readMerged()` 全量重放重建；没有标记时完全不碰已有派生库。
 
 ### 5.4 提示词
 
@@ -293,7 +293,7 @@ webServer（prefix '/dsh/shared-memories'，单条注册；DSH 0.4 按路由 aut
 | 新 HTTP 端点 | `host/http/handlers/<域>.ts` 导出路由定义（只解析 + 调用），登记到 `router.ts`；领域逻辑加到 `host/memory/console/<域>.ts`；deps 签名加到 `deps.ts`，实现接线在 `host/app/api-deps.ts` | 直接把 SQL 或业务逻辑写进 handler |
 | 新定时/事件行为 | `host/app/events.ts`（注册）或 `host/app/snapshot-coordinator.ts`（定时/快照） | 在 `index.ts` 里堆代码 |
 | 启动步骤 | `host/app/boot.ts` | 散落在 apply 里 |
-| 快照/回滚语义 | `host/snapshot/engine.ts`（改动谨慎，保持 `SnapshotResult` 兼容） | 在别处直接 `git commit` |
+| 快照/回滚语义 | `host/snapshot/engine.ts`（改动谨慎，保持 `SnapshotResult` 兼容） | 在别处直接写 `snapshots/` 或复制数据根 |
 | 回放 journal 新记录类型 | `host/snapshot/replay-applier.ts` + `shared/journal.ts` 的类型 | restore.ts 里再塞 if |
 | 新 UI 视图 | `src/client/` 视图组件（大视图按目录拆子组件） | 把新状态塞进模块级变量 |
 | 宿主接口适配 | `host/app/host-bridge.ts`（保持不反向依赖 app）；HTTP 控制面的依赖转接在 `host/http/console-context.ts` | 在业务层里到处 `import` 宿主类型 |
@@ -325,7 +325,7 @@ webServer（prefix '/dsh/shared-memories'，单条注册；DSH 0.4 按路由 aut
 | `src/host/http/**` 全部 | 约 1992 行 | 约 1274 行（7 文件 569 + handlers 705） | — |
 | `src/host/memory/console/**` | — | 新增 14 文件、1356 行 | 控制台领域服务（人格/记忆/隔离/规则/技能/画像/身份/会话/状态/彻底删除） |
 | `src/host/http/console-context.ts` | — | 新增 31 行（含注释） | `MemoriesApiDeps → ConsoleContext` 唯一适配点 |
-| `src/host/snapshot/engine.ts` | 899 行 | 951 行 | 回滚延迟重置与 `rollback-pending` 守卫（+52 行） |
+| `src/host/snapshot/engine.ts` | 951 行 | 721 行 | v0.6.22 改为纯本地副本快照（去 Git、manifest v2、延迟重置守卫） |
 
 验证：`npm test` **252 / 252** 全通过（含新增 `test/console-domain.spec.ts` 8 条、`test/compat-dsh-0-4.spec.ts` 7 条、`test/rollback-reset.spec.ts` 2 条与 `test/architecture.spec.ts` 7 条守卫）；37 条路由/响应形状保持不变。
 
@@ -334,6 +334,6 @@ webServer（prefix '/dsh/shared-memories'，单条注册；DSH 0.4 按路由 aut
 - 运行 `npm test` 时 `pretest` 会 tsc 到 `.test-build`；**tsc 不会删旧产物**，若删过/改过测试文件名，先 `Remove-Item -Recurse -Force .test-build` 再跑。
 - `npm run self-test`：同一数据根做冷启动回放与篡改检测（56 条断言）。
 - `npm run doctor` / 面板「全局总览」：读 `host/doctor.ts` 报告。纯本地模式：不再检查远端、分支、时钟偏移、无痕闸门。
-- 数据都在 `repo.path`（默认 `~/.dsh/shared-memories`）：`memory.db`、`journal/`、`snapshots/`、`state/`、`persona/`；`git` 仓库就在数据根内。
+- 数据都在 `repo.path`（默认 `~/.dsh/shared-memories`）：`memory.db`、`journal/`、`snapshots/`、`state/`、`persona/`；没有 `.git` 目录也能完整运行，备份/迁移时整个数据根连同 `snapshots/` 一起拷走即可。
 - 设置页覆盖文件：`<数据根>/settings-overrides.json`（先写 `.tmp.<pid>.<ts>` 再 rename；写失败整批拒绝）。
 - 构建：`npm run build` = host tsc + client tsc + `scripts/wrap-client.mjs`（产出 `lib/client.js` 外壳 + 外置 react/宿主包）。删除旧 `lib/` 后重建可避免残留过期编译产物。

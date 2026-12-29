@@ -11,7 +11,7 @@
  *  [mneme]        多路召回权重 + rerank 精排
  *  [brain-memory] FSRS-5 遗忘曲线参数
  *  [character-sim] 性格沿连续轴小幅漂移（traitShiftMax）
- *  [soul]         Git 自动 commit 与人格升格确认
+ *  [soul]         自动快照与人格升格确认
  */
 import Schema from '@deepseek-ai/schemastery'
 
@@ -19,16 +19,10 @@ export type TrustSource = 'user' | 'agent' | 'import' | 'external'
 
 /** 配置对象的 TypeScript 形状；与下方 Schema 必须逐项对应。 */
 export interface Config {
-  /** 本地 Git 仓库 */
+  /** 本地数据根与受管目录 */
   repo: {
-    /** 仓库根目录；支持 `~`。默认放在 DSH 的配置目录下，避免污染用户项目。 */
+    /** 数据根目录；支持 `~`。默认放在 DSH 的配置目录下，避免污染用户项目。 */
     path: string
-    autoInit: boolean
-    /** commit 署名，避免依赖全局 git config（CI/新机器上常常是空的）。 */
-    authorName: string
-    authorEmail: string
-    /** 单次 Git 命令超时（毫秒）。 */
-    timeoutMs: number
     /**
      * 工作区根目录；留空 = 进程 cwd。
      * `workspace_id` 由它的 realpath 派生。
@@ -38,23 +32,21 @@ export interface Config {
 
   /** 快照池（PRD 2） */
   snapshot: {
-    /** 滑动窗口保留数量，默认 5。 */
+    /** 本地副本快照保留数量，默认 3。 */
     keep: number
     /** 定时快照间隔，秒。默认 5 分钟。 */
     intervalSec: number
     /** 空闲防抖：turn 结束后静置多久才落一次增量，秒。 */
     idleDebounceSec: number
-    /** Pin 的版本免于 FIFO 清理。 */
-    pinProtected: boolean
     triggers: {
       interval: boolean
       idle: boolean
       shutdown: boolean
       manual: boolean
     }
-    /** 是否把工作区会话日志一并纳入快照（灵魂功能依赖它）。 */
+    /** 兼容旧配置：本地快照只打包记忆与人格的受管文件，不读取工作区会话日志。 */
     includeSessionLogs: boolean
-    /** 单次快照体积上限（字节），超过则只提交 journal，不打包会话全文。 */
+    /** 单份本地快照体积上限（字节）。 */
     maxBytes: number
   }
 
@@ -191,35 +183,28 @@ export const Config: Schema<Config> = Schema.object({
   repo: Schema.object({
     path: Schema.string()
       .default('~/.dsh/shared-memories')
-      .description('本地 Git 仓库根目录。'),
-    autoInit: Schema.boolean().default(true).description('目录为空时自动 git init。'),
-    authorName: Schema.string().default('dsh-shared-memories').description('commit 署名。'),
-    authorEmail: Schema.string()
-      .default('shared-memories@localhost')
-      .description('commit 邮箱；不需要真实可投递。'),
-    timeoutMs: Schema.natural().min(5_000).max(300_000).default(30_000).description('单次 Git 命令超时（毫秒）。'),
+      .description('本地数据根目录（memory.db、journal 与本地快照都存放在这里）。'),
     workspaceRoot: Schema.string()
       .default('')
       .description('工作区根目录；留空用进程 cwd。workspace_id 由它的 realpath 派生。'),
-  }).description('本地仓库'),
+  }).description('本地数据根'),
 
   snapshot: Schema.object({
-    keep: Schema.natural().min(1).max(50).default(5).description('滑动窗口保留的快照数量。'),
+    keep: Schema.natural().min(1).max(50).default(3).description('本地副本快照保留数量（最新的前 N 份）。'),
     intervalSec: Schema.natural().min(30).max(86_400).default(300).description('定时快照间隔（秒）。'),
     idleDebounceSec: Schema.natural().min(5).max(3_600).default(30).description('空闲防抖（秒）。'),
-    pinProtected: Schema.boolean().default(true).description('Pin 的版本免于自动清理。'),
     triggers: Schema.object({
       interval: Schema.boolean().default(true).description('定时触发。'),
       idle: Schema.boolean().default(true).description('空闲触发。'),
       shutdown: Schema.boolean().default(true).description('退出/关机触发。'),
       manual: Schema.boolean().default(true).description('手动按钮触发。'),
     }).description('触发开关'),
-    includeSessionLogs: Schema.boolean().default(true).description('快照是否包含工作区会话上下文（暂未生效）。'),
+    includeSessionLogs: Schema.boolean().default(true).description('兼容旧配置；本地快照不读取工作区会话日志。'),
     maxBytes: Schema.natural()
       .min(1_048_576)
       .max(2_147_483_648)
       .default(268_435_456)
-      .description('单次快照体积上限（字节）。'),
+      .description('单份本地快照体积上限（字节）。'),
   }).description('快照池'),
 
   restore: Schema.object({

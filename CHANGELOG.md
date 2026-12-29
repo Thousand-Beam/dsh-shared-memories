@@ -1,5 +1,29 @@
 # 更新日志
 
+## 0.6.22 — 2026-12-29
+
+### 破坏性变更 · 快照回归纯本地副本
+
+- **彻底移除快照对 Git 的依赖**：删除 `src/host/snapshot/git.ts` 与全部 `ExecGitRunner`/`git add`/`git commit`/tag/push/远端调用；快照现在是数据根里的普通文件副本——`snapshots/<id>/files/` + 自带 sha256/字节数/类型的 `manifest.json`（格式 v2）。不要求机器装 Git，也不再碰 `.git`。
+- **配置精简**：删 `repo.autoInit`、`repo.authorName`、`repo.authorEmail`、`repo.timeoutMs`、`snapshot.pinProtected`；`snapshot.keep` 默认由 5 降到 **3**。`snapshot.includeSessionLogs` 只作为兼容字段保留，已明确不读取工作区会话日志。
+- **Pin 下线**：`POST /snapshots/pin` 返回 404 `not-found`；界面/客户端不再显示 commit、tag、Pin、Pushed 等 Git 概念，只保留身份、触发原因、文件数、体积与时间。
+- **快照内容明确为受管状态**：journal（记忆时间树真相源）、`persona/`、`rules/`、`state/` 下的技能/画像/身份/总览、隔离区记录等；**不再打包 `memory.db*`，也不读工作区会话上下文**。每份写入后仍按文件名、大小和 sha256 校验；暂存目录校验通过才整目录改名提交，失败会清理暂存。
+- **旧 Git 快照（manifest v1）**：读取端只忽略、不迁移、不删除；升级后旧 `snapshots/<id>` 不会出现在时间轴里。想保留当前状态，升级后点一次「手动保存」生成新的本地副本即可；确认不需要旧的 Git 快照/`.git` 后，可自行删除它们（插件不会自动动它们）。
+
+### 修复与可靠性 · 回退
+
+- 回退前先拍 `pre-rollback` 保护快照（返回 `safetySnapshotId`），再用副本覆盖受管文件，并在 `journal.withGate()` 写闸门内追加 `journal.truncate` 墓碑截断回退点之后的记录。
+- 修复回退时写截断墓碑与写闸门自等导致 `/snapshots/rollback` 永不返回的死锁：新增显式的 `journal.appendWithinGate()` 仅供闸门内部使用，普通 `append()` 依然在闸门外排队（回归测试覆盖「闸门内写入挂起直到释放」与「回退 1.5 秒内返回并留下墓碑」）。
+- 回退不再试图删除运行中的 `memory.db*`：改由 `applyPendingDerivedReset(root)` 在下次启动打开库之前清理 `memory.db`/`-wal`/`-shm` 并全量重放 journal；无标记时绝不碰已有派生库。重启前 `/save` 返回 400 `rollback-pending`，界面明确提示需重启生效。
+- 恢复闸门状态不再经过 `pulling`，开机直接进入 `verifying → replaying → ready`；`RestoreEngine` 会先对齐 `manifest v2` 副本的受管文件再重放 journal。
+- `doctor` 改为检查本地副本快照（manifest v2、文件数、完整性）与派生库/日志状态，不再报告 Git 仓库字段；CLI `scripts/doctor.mjs` 去掉 remote 参数。
+
+### 测试与文档
+
+- 重写 `test/manifest-drift.spec.ts`（副本篡改/缺文件/文件消失）、`test/rollback-reset.spec.ts`（保护快照、标记、派生库清理、无标记不碰库、回退写墓碑不死锁）、`test/doctor.spec.ts`、`test/routes.spec.ts` 中快照/Pin 相关用例，并适配 `scripts/self-test.mjs` 的纯本地回放流程。
+- `npm test` **261 / 261**、`npm run self-test` 56 / 56、`npm run typecheck`、`npm run build`、`npm run check:client`、`npm run preview:build` 全部通过。
+- 隔离的 DSH 0.4 宿主实测：手动保存 → 改人格/规则 → 回退（返回保护快照，磁盘恢复旧人格）→ pending 时 `/save` 拒绝 → 重启消费标记、`memory.db` 重建、人格回到回退点、可继续新快照；全程未触碰真实 profile/真实记忆库。
+
 ## 0.6.21 — 2026-12-29
 
 ### 新增 · 技能库连接

@@ -17,7 +17,7 @@ import { EmptyState, Tag } from '../ui.js'
 /**
  * 用户画像：这是"新会话失忆"的正面修复。
  * 它按工作区存、跨 Agent 共享，所以这块 UI 不跟随 Agent 切换。
- * 没有它，模型就只能从 README 署名、设备名里猜一个名字——上一版猜出来的就是仓库作者名。
+ * 没有它，模型就只能从 README 署名、设备名里猜一个名字——上一版猜出来的就是项目作者名。
  */
 function UserProfileCard(): ReactNode {
   const store = useStore()

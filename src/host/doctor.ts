@@ -1,25 +1,14 @@
 /**
  * dsh-shared-memories — doctor 自检（src/host/doctor.ts）
  * ---------------------------------------------------------------------------
- * 评价二第 3 条建议落地：一条命令 / 一个接口把插件环境的健康检查跑全，
- * 用于「插件坏了 / 拉取不下来了」时快速定位。检查项直接对应历次真机事故：
- *
- *   - git 身份缺失        → P0-A 教训（无身份时 annotated tag exit 128，快照静默失败）
- *   - 快照目录异常堆积    → 5 分钟卡死教训（rotate rm EPERM → 疯狂重试 → 目录 348 个）
- *   - commit 异常堆积     → 同上（12501 个 commit 的脏历史）
- *   - core.autocrlf=true  → Windows 把 LF 改 CRLF，sha256 校验误判 snapshot-corrupt
- *   - repo-hijack         → repo.path 指向陌生仓库，git add -A + push 污染外层仓库
- *   - 时钟偏移            → 多设备模式没开 NTP 时的排序隐患
- *
+ * 纯本地工具：只读检查运行环境、数据根、本地副本快照与派生数据库，不依赖 Git。
  * 每个检查独立 try/catch：单项失败只降级为一条 finding，绝不让整份报告崩掉。
  */
 
 import { access, readdir, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
-import { ExecGitRunner, type GitRunner } from './snapshot/git.js'
-import { readManifest } from './snapshot/manifest.js'
+import { readManifest, snapshotFilesPath } from './snapshot/manifest.js'
 import { FACTORY_INSCRIPTION } from '../shared/inscription.js'
 
 /** 出厂铭文基准：与 src/shared/inscription.ts 逐字一致。改铭文而不改这里，自检会报警。 */
@@ -47,10 +36,9 @@ export interface DoctorFinding {
 /** 环境概览（控制台顶部速览）。 */
 export interface DoctorEnvironment {
   readonly node: string
-  readonly git: string
   readonly dataRoot: string
   readonly snapshots: number
-  readonly commits: number
+  readonly snapshotBytes: number
   readonly journalBytes: number
 }
 
@@ -65,39 +53,8 @@ export interface DoctorReport {
 export interface DoctorOptions {
   /** 数据根（expandPath(config.repo.path) 之后）。 */
   readonly root: string
-  /** 快照保留数量，默认 5。 */
+  /** 本地副本快照保留数量，默认 3。 */
   readonly keep?: number
-  /** 配置的远端地址（空 = 纯本地模式）。 */
-  /** 配置的目标分支（D-05：与仓库实际 HEAD 分支比对，错位时 save 会持续 409）。 */
-  /** 配置的 commit 署名（引擎 commit/tag 用）。 */
-  readonly authorName?: string
-  readonly authorEmail?: string
-  /** 本机设备 id（V62-09：快照目录计数只数本机，避免把他机快照误报成堆积）。 */
-  readonly deviceId?: string
-  /** 单次 git 操作超时，默认 30s。 */
-  readonly timeoutMs?: number
-}
-
-const GIT_IDENTITY_MISSING_FIX = '在 DSH 配置里补上 repo.authorName / repo.authorEmail，或 `git config --global user.name/user.email`。'
-
-/** 把一个 promise 包成「成功返回 value，失败返回 null 并记 finding」，单项检查隔离。 */
-async function attempt<T>(
-  findings: DoctorFinding[],
-  id: string,
-  title: string,
-  fn: () => Promise<T>,
-): Promise<T | null> {
-  try {
-    return await fn()
-  } catch (error) {
-    findings.push({
-      id,
-      severity: 'warn',
-      title,
-      detail: `检查失败：${error instanceof Error ? error.message : String(error)}`,
-    })
-    return null
-  }
 }
 
 /** 读数据根下某目录里的字节总数（不存在返回 0）。 */
@@ -146,10 +103,8 @@ async function pathExists(path: string): Promise<boolean> {
  */
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   const root = options.root
-  const keep = options.keep ?? 5
-  const timeoutMs = options.timeoutMs ?? 30_000
+  const keep = Math.max(1, options.keep ?? 3)
   const findings: DoctorFinding[] = []
-  const runner: GitRunner = new ExecGitRunner({ cwd: root, timeoutMs })
 
   // ── 环境基线（先收集，报告顶部速览） ────────────────────────────────────
   let nodeOk = true
@@ -161,68 +116,77 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   }
   const nodeVersion = process.versions.node
 
-  // P0-⑦：`git --version` 不依赖数据根。数据根还没创建时，用 cwd=root 的 runner 会
-  // execFile ENOENT → 报「Git 不可用」假红。改用 homedir 作 cwd（git 一定在 PATH）。
-  const versionRunner: GitRunner = new ExecGitRunner({ cwd: homedir(), timeoutMs })
-  const gitVersion = await attempt(findings, 'git', 'Git 可用性', async () => {
-    const r = await versionRunner.run(['--version'])
-    return r.code === 0 ? r.stdout.trim() : null
-  })
-  const gitAvailable = gitVersion !== null && gitVersion !== undefined
-
-  const repoExists = (await attempt(findings, 'repo-exists', '数据根仓库', async () => {
-    try {
-      await access(join(root, '.git'))
-      return true
-    } catch {
-      return false
-    }
-  })) ?? false
-
-  // 快照目录数（V62-09：只数本机——快照 id 以 `-<deviceId>` 结尾，与引擎 prune 语义
-  // 一致；他机目录混进来会把多设备仓库误报成「堆积」。deviceId 缺省时数全部，兼容纯本地）。
-  let snapshotCount = 0
-  if (repoExists) {
-    snapshotCount =
-      (await attempt(findings, 'snapshot-scan', '快照目录扫描', async () => {
-        try {
-          const entries = await readdir(join(root, 'snapshots'), { withFileTypes: true })
-          return entries.filter((e) => e.isDirectory()).length
-        } catch {
-          return 0
-        }
-      })) ?? 0
-  }
-
-  // commit 数（rev-list --count，仓库很大时也毫秒级）。
-  let commitCount = 0
-  if (repoExists && gitAvailable) {
-    commitCount =
-      (await attempt(findings, 'commit-scan', 'commit 计数', async () => {
-        const r = await runner.run(['rev-list', '--count', 'HEAD'])
-        if (r.code !== 0) return 0
-        const n = Number(r.stdout.trim())
-        return Number.isFinite(n) ? n : 0
-      })) ?? 0
-  }
+  const rootExists = await pathExists(root)
 
   // journal 体积（journal/devices/<device>/*.jsonl）。
   let journalBytes = 0
-  if (repoExists) {
-    journalBytes =
-      (await attempt(findings, 'journal-scan', 'journal 体积', async () => {
-        let total = 0
-        let devices: string[] = []
+  if (rootExists) {
+    try {
+      const devices = await readdir(join(root, 'journal', 'devices'))
+      for (const device of devices) {
+        journalBytes += await dirBytes(root, 'journal', 'devices', device)
+      }
+    } catch {
+      journalBytes = 0
+    }
+  }
+
+  // 本地副本快照：只统计 manifest version 2 的目录；旧 Git 时代目录忽略，不删除。
+  let snapshotCount = 0
+  let snapshotBytes = 0
+  const brokenSnapshots: string[] = []
+  let extraSnapshotDirs = 0
+  if (rootExists) {
+    try {
+      const entries = await readdir(join(root, 'snapshots'), { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+        const id = entry.name
         try {
-          devices = await readdir(join(root, 'journal', 'devices'))
-        } catch {
-          return 0
+          const manifest = await readManifest(root, id)
+          if (!(await pathExists(snapshotFilesPath(root, id)))) {
+            brokenSnapshots.push(`${id}（缺少文件副本目录）`)
+            continue
+          }
+          if (
+            manifest.totals.files !== manifest.files.length ||
+            manifest.totals.bytes !== manifest.files.reduce((sum, f) => sum + f.bytes, 0)
+          ) {
+            brokenSnapshots.push(`${id}（清单统计不一致）`)
+            continue
+          }
+          const filesRoot = snapshotFilesPath(root, id)
+          let fileProblem = ''
+          for (const file of manifest.files) {
+            try {
+              const info = await stat(join(filesRoot, ...file.path.split('/')))
+              if (!info.isFile() || info.size !== file.bytes) {
+                fileProblem = `${file.path}（大小不符或不是文件）`
+                break
+              }
+            } catch {
+              fileProblem = `${file.path}（文件缺失）`
+              break
+            }
+          }
+          if (fileProblem) {
+            brokenSnapshots.push(`${id}（副本${fileProblem}）`)
+            continue
+          }
+          snapshotCount += 1
+          snapshotBytes += manifest.totals.bytes
+        } catch (error) {
+          // 没有 manifest.json 的通常是旧版 Git 快照目录；只忽略，不报错也不删除。
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            extraSnapshotDirs += 1
+            continue
+          }
+          brokenSnapshots.push(`${id}（${error instanceof Error ? error.message : String(error)}）`)
         }
-        for (const device of devices) {
-          total += await dirBytes(root, 'journal', 'devices', device)
-        }
-        return total
-      })) ?? 0
+      }
+    } catch {
+      /* snapshots 目录还不存在 */
+    }
   }
 
   // ── 逐项检查 ────────────────────────────────────────────────────────────
@@ -245,187 +209,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     })
   }
 
-  // 2. Git 可用性。
-  if (!gitAvailable) {
-    findings.push({
-      id: 'git',
-      severity: 'error',
-      title: 'Git 不可用',
-      detail: 'git --version 失败：快照、同步、回滚全部依赖 git。',
-      fix: '安装 Git 并确保它在 PATH 里。',
-    })
-  } else {
-    findings.push({
-      id: 'git',
-      severity: 'ok',
-      title: 'Git 可用',
-      detail: gitVersion ?? 'git 可执行。',
-    })
-  }
-
-  // 3. Git 身份（P0-A 教训：annotated tag 需要 committer 身份。引擎 commit/tag
-  //    已经用 `-c user.name/-c user.email` 注入 config.repo.authorName/authorEmail，
-  //    不再依赖全局身份；全局身份只在 pull --rebase 产生新 commit 时才需要）。
-  const pluginIdentityPassed = options.authorName !== undefined || options.authorEmail !== undefined
-  if (pluginIdentityPassed) {
-    // 接口模式：知道 config 的真实值（含默认值），直接判断完整性。
-    const hasName = options.authorName !== undefined && options.authorName !== ''
-    const hasEmail = options.authorEmail !== undefined && options.authorEmail !== ''
-    if (hasName && hasEmail) {
-      findings.push({
-        id: 'identity',
-        severity: 'ok',
-        title: 'Git 身份',
-        detail: `插件署名已配置（${options.authorName} <${options.authorEmail}>），commit/tag 可用。`,
-      })
-    } else {
-      findings.push({
-        id: 'identity',
-        severity: 'warn',
-        title: '插件署名不完整',
-        detail: `repo.authorName=${options.authorName ?? '<空>'}，repo.authorEmail=${options.authorEmail ?? '<空>'}。`,
-        fix: GIT_IDENTITY_MISSING_FIX,
-      })
-    }
-  } else {
-    // 脚本模式：不知道 config 的值，查全局身份兜底。
-    const globalName = gitAvailable
-      ? (await attempt(findings, 'identity-global', '全局 git 身份', async () => {
-          const r = await runner.run(['config', '--global', 'user.name'])
-          return r.code === 0 ? r.stdout.trim() : ''
-        })) ?? ''
-      : ''
-    if (globalName) {
-      findings.push({
-        id: 'identity',
-        severity: 'ok',
-        title: 'Git 身份',
-        detail: `全局 git 身份已配置（${globalName}）；引擎 commit/tag 另有 -c 注入插件署名。`,
-      })
-    } else {
-      findings.push({
-        id: 'identity',
-        severity: 'warn',
-        title: '全局 git 身份未配置',
-        detail: '未检测到全局 user.name。引擎 commit/tag 会 -c 注入 config.repo.authorName（默认 dsh-shared-memories），不影响快照；但 pull --rebase 产生新 commit 时需要全局身份。',
-        fix: GIT_IDENTITY_MISSING_FIX,
-      })
-    }
-  }
-
-  // 4. 数据根仓库初始化。
-  if (!repoExists) {
-    findings.push({
-      id: 'repo',
-      severity: 'warn',
-      title: '数据根尚未初始化',
-      detail: `${root} 下没有 .git，首次启动会自动 git init（autoInit 默认开启）。`,
-    })
-  } else {
-    const headOk = gitAvailable
-      ? (await attempt(findings, 'repo-head', 'HEAD 有效性', async () => {
-          const r = await runner.run(['rev-parse', '--verify', 'HEAD'])
-          return r.code === 0
-        })) ?? false
-      : false
-    findings.push(
-      headOk
-        ? { id: 'repo', severity: 'ok', title: '数据根仓库', detail: `${root} 已初始化，HEAD 有效。` }
-        : { id: 'repo', severity: 'error', title: '数据根仓库损坏', detail: `${root} 的 .git 存在但 HEAD 无效。`, fix: '检查该目录的 git 历史是否被外力破坏；必要时备份后重新初始化。' },
-    )
-  }
-
-  // 6. 快照目录数量 vs keep（rotate 失效检测，5 分钟卡死教训）。
-  if (repoExists) {
-    if (snapshotCount > keep + 3) {
-      findings.push({
-        id: 'snapshots',
-        severity: 'error',
-        title: '快照目录异常堆积',
-        detail: `有 ${snapshotCount} 个快照目录，远超 keep=${keep}。这通常是 rotate 删旧目录失败（Windows EPERM）后疯狂重试的结果，会把 agent 拖死。`,
-        fix: `确认数据目录可写；可手动删除 ${root}/snapshots 下多余的旧目录。`,
-      })
-    } else if (snapshotCount > keep) {
-      findings.push({
-        id: 'snapshots',
-        severity: 'warn',
-        title: '快照目录偏多',
-        detail: `有 ${snapshotCount} 个快照目录（keep=${keep}），下次 rotate 会清理。`,
-      })
-    } else {
-      findings.push({
-        id: 'snapshots',
-        severity: 'ok',
-        title: '快照数量正常',
-        detail: `${snapshotCount} 个快照目录（keep=${keep}）。`,
-      })
-    }
-  }
-
-  // 7. commit 数量（异常堆积检测）。
-  if (repoExists && gitAvailable && commitCount > 10_000) {
-    findings.push({
-      id: 'commits',
-      severity: 'warn',
-      title: 'commit 数量偏大',
-      detail: `仓库有 ${commitCount} 个 commit，历史可能堆积了异常的快照提交。`,
-      fix: '确认快照频率正常（默认 5 分钟间隔）；历史无需手动清理，不影响功能。',
-    })
-  } else if (repoExists && gitAvailable && commitCount > 0) {
-    findings.push({
-      id: 'commits',
-      severity: 'ok',
-      title: 'commit 数量正常',
-      detail: `${commitCount} 个 commit。`,
-    })
-  }
-
-  // 8. core.autocrlf（Windows CRLF 污染，sha256 误判教训）。
-  if (repoExists && gitAvailable) {
-    const autocrlf = (await attempt(findings, 'autocrlf', 'core.autocrlf', async () => {
-      const r = await runner.run(['config', '--get', 'core.autocrlf'])
-      return r.code === 0 ? r.stdout.trim() : ''
-    })) ?? ''
-    if (autocrlf === 'true' || autocrlf === 'input') {
-      findings.push({
-        id: 'autocrlf',
-        severity: 'warn',
-        title: 'core.autocrlf 已开启',
-        detail: `core.autocrlf=${autocrlf}：Windows checkout 时 LF 会被改成 CRLF，基于字节 sha256 的清单会把正常拉取误判为「快照被篡改」。`,
-        fix: `在数据根执行 \`git config core.autocrlf false\`，并重新拉取一次。`,
-      })
-    } else {
-      findings.push({
-        id: 'autocrlf',
-        severity: 'ok',
-        title: '换行符策略正常',
-        detail: autocrlf ? `core.autocrlf=${autocrlf}` : '未设置 core.autocrlf（默认关闭）。',
-      })
-    }
-  }
-
-  // 9. journal 体积（长期增长关注）。
-  const journalMb = Math.round(journalBytes / 1024 / 1024)
-  if (journalBytes > 50 * 1024 * 1024) {
-    findings.push({
-      id: 'journal',
-      severity: 'warn',
-      title: 'journal 体积偏大',
-      detail: `journal 已 ${journalMb} MB，长期使用会线性累积（冷启动需重放全部）。`,
-      fix: '关注 README Roadmap 的 checkpoint 增量打包；当前冷启动仍毫秒级，不必处理。',
-    })
-  } else {
-    findings.push({
-      id: 'journal',
-      severity: 'ok',
-      title: 'journal 体积正常',
-      detail: `${journalMb} MB。`,
-    })
-  }
-
-  // 12. 数据根可写。P0-⑦：数据根还不存在（首跑未初始化）不能报「不可写」假红——
-  // 首次启动会自动建目录；只有目录存在却没写权限才是真错误。
-  const rootExists = await pathExists(root)
+  // 2. 数据根存在且可写（首跑尚未创建时只是 warn）。
   if (!rootExists) {
     findings.push({
       id: 'writable',
@@ -440,12 +224,76 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       id: 'writable',
       severity: 'error',
       title: '数据根不可写',
-      detail: `${root} 没有写权限，journal 与快照都落不了盘。`,
+      detail: `${root} 没有写权限，journal 与本地快照都落不了盘。`,
       fix: '检查该目录的 ACL / 磁盘权限。',
     })
   }
 
-  // 13. 出厂铭文完整性。铭文是核心代码的一部分：删除破坏构建，改动让这里报警。
+  // 3. 本地副本快照完整性（manifest 可解析、统计一致、文件副本目录存在）。
+  if (brokenSnapshots.length > 0) {
+    findings.push({
+      id: 'snapshots',
+      severity: 'error',
+      title: `${brokenSnapshots.length} 个本地快照损坏`,
+      detail: `无法读取或校验失败：${brokenSnapshots.slice(0, 5).join('；')}${brokenSnapshots.length > 5 ? ' 等' : ''}。损坏的快照不会被用于恢复。`,
+      fix: `检查 ${join(root, 'snapshots')} 是否被手动改动或磁盘损坏；可保留其它完好快照并清理损坏目录。`,
+    })
+  } else if (snapshotCount > keep + 3) {
+    findings.push({
+      id: 'snapshots',
+      severity: 'error',
+      title: '快照目录异常堆积',
+      detail: `有 ${snapshotCount} 个本地副本快照，远超 keep=${keep}。这通常是清理旧目录失败（例如 Windows 文件占用）后反复重试的结果。`,
+      fix: `确认数据目录可写；可手动删除 ${join(root, 'snapshots')} 下多余的旧快照目录。`,
+    })
+  } else if (snapshotCount > keep) {
+    findings.push({
+      id: 'snapshots',
+      severity: 'warn',
+      title: '快照数量偏多',
+      detail: `有 ${snapshotCount} 个本地副本快照（keep=${keep}），下次保存时会清理旧副本。`,
+    })
+  } else {
+    findings.push({
+      id: 'snapshots',
+      severity: 'ok',
+      title: '本地快照健康',
+      detail: snapshotCount === 0
+        ? '尚无本地快照副本（首次保存后生成）。'
+        : `${snapshotCount} 个本地副本快照（keep=${keep}），清单完整。`,
+    })
+  }
+
+  if (extraSnapshotDirs > 0) {
+    findings.push({
+      id: 'legacy-snapshots',
+      severity: 'ok',
+      title: '检测到旧版快照目录',
+      detail: `${extraSnapshotDirs} 个旧版（Git 时代）快照目录，当前版本忽略、不删除也不参与回退。`,
+      fix: '确认无需保留后可手动删除这些旧目录以释放磁盘空间。',
+    })
+  }
+
+  // 4. journal 体积（长期增长关注）。
+  const journalMb = Math.round(journalBytes / 1024 / 1024)
+  if (journalBytes > 50 * 1024 * 1024) {
+    findings.push({
+      id: 'journal',
+      severity: 'warn',
+      title: 'journal 体积偏大',
+      detail: `journal 已 ${journalMb} MB，长期使用会线性累积（冷启动需重放全部）。`,
+      fix: '可以忽略；冷启动仍可正常工作，后续版本会做增量打包。',
+    })
+  } else {
+    findings.push({
+      id: 'journal',
+      severity: 'ok',
+      title: 'journal 体积正常',
+      detail: `${journalMb} MB。`,
+    })
+  }
+
+  // 5. 出厂铭文完整性。铭文是核心代码的一部分：删除破坏构建，改动让这里报警。
   const inscriptionIntact =
     FACTORY_INSCRIPTION.length === EXPECTED_INSCRIPTION.length &&
     FACTORY_INSCRIPTION.every((line, i) => line === EXPECTED_INSCRIPTION[i])
@@ -461,9 +309,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
         },
   )
 
-  // 13. 孤儿提炼水位：session_policy 已删但 distill_cursor 还挂着。历史版本只有
-  // purge/restore 清理对称，策略删除的其它路径会残留孤儿行（无害，但占行、且会话
-  // 重开时可能继承旧水位）。新版本已在删除路径同步清理，这里把存量报告出来。
+  // 6. 孤儿提炼水位：session_policy 已删但 distill_cursor 还挂着。
   if (rootExists) {
     try {
       const { DatabaseSync } = await import('node:sqlite')
@@ -511,10 +357,9 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     summary,
     environment: {
       node: nodeVersion,
-      git: gitVersion ?? '不可用',
       dataRoot: root,
       snapshots: snapshotCount,
-      commits: commitCount,
+      snapshotBytes,
       journalBytes,
     },
     findings,

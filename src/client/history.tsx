@@ -1,12 +1,15 @@
 /**
- * dsh-shared-memories — 快照时间轴（client/history.tsx）
+ * dsh-shared-memories — 本机副本快照时间轴（client/history.tsx）
  * ---------------------------------------------------------------------------
- * 视觉核心是那条**垂直连线**：`.dsm-timeline::before` 画线，`.dsm-node::before`
- * 画节点圆点（钉住的节点外圈多一层光晕、最新节点放大 1.25），
- * 所以这里只管数据顺序，不要再自己拼 border-left，否则线会画两遍。
+ * 快照是本机数据目录的副本存档点：每张卡只展示触发方式、时间、短 snapshotId、
+ * 设备、摘要与文件/字节规模；自动清理只按新旧轮转，没有需要手动保留的例外。
  *
- * 顺序：新 → 旧（createdAt 倒序）。回退有二次确认，因为它是**破坏性**操作：
- * 会把当前工作区拉到历史节点上，之后的改动只能靠再回退找回。
+ * 视觉核心是那条**垂直连线**：`.dsm-timeline::before` 画线，`.dsm-node::before`
+ * 画节点圆点（最新节点放大 1.25），所以这里只管数据顺序，不要再自己拼 border-left，
+ * 否则线会画两遍。
+ *
+ * 顺序：新 → 旧（createdAt 倒序）。回退有二次确认：回退前服务端会自动保存一份
+ * “回退前保护”快照，回退后需要重启 DSH，派生库会清理并从旧副本重建到所选时间点。
  */
 
 import { useState, type ReactNode } from 'react'
@@ -38,9 +41,10 @@ export function HistoryView(): ReactNode {
   const state = useConsole((snapshot) => snapshot)
   const [pendingRollback, setPendingRollback] = useState<SnapshotNode | null>(null)
   const [busy, setBusy] = useState(false)
+  /** 回退成功后的持续提示（服务端返回的 note）；重启 DSH 前一直留在页面顶部。 */
+  const [rollbackNote, setRollbackNote] = useState('')
 
   const nodes = [...state.snapshots].sort((left, right) => right.createdAt - left.createdAt)
-  const pinned = nodes.filter((node) => node.pinned).length
   const totalBytes = nodes.reduce((sum, node) => sum + node.bytes, 0)
 
   const refresh = async (): Promise<void> => {
@@ -51,26 +55,23 @@ export function HistoryView(): ReactNode {
     store.patch({ snapshots, memories })
   }
 
-  const togglePin = async (node: SnapshotNode): Promise<void> => {
-    const next = !node.pinned
-    try {
-      await api.pin(node.snapshotId, next)
-      // 接口只回单个节点的钉住状态，列表仍以服务端为准重拉一次，避免本地拼状态漂移。
-      const rows = await api.snapshots(state.activeAgentId)
-      store.patch({ snapshots: rows })
-      store.toast('ok', next ? '已钉住：自动清理时会保留这个存档' : '已取消钉住')
-    } catch (cause) {
-      store.toast('error', cause instanceof Error ? cause.message : '钉住失败')
-    }
-  }
-
   const doRollback = async (node: SnapshotNode): Promise<void> => {
     setBusy(true)
     try {
-      await api.rollback(node.snapshotId)
+      const result = await api.rollback(node.snapshotId)
       setPendingRollback(null)
-      await refresh()
-      store.toast('ok', `已回退到 ${shortId(node.snapshotId)}`)
+      const safety = result.safetySnapshotId === ''
+        ? '已自动保存保护快照'
+        : `已自动保存保护快照（${shortId(result.safetySnapshotId)}）`
+      const note = (result.note ?? '').trim()
+      setRollbackNote(note === '' ? `${safety}；重启 DSH 后生效。` : note)
+      store.toast('ok', `已回退到 ${shortId(node.snapshotId)}：${safety}，重启 DSH 后生效`)
+      // 回退本身已经成功；列表刷新失败不该被误报成“回退失败”，下次轮询会补上。
+      try {
+        await refresh()
+      } catch {
+        // 忽略：保留当前列表，等下一次轮询。
+      }
     } catch (cause) {
       store.toast('error', cause instanceof Error ? cause.message : '回退失败')
     } finally {
@@ -82,13 +83,13 @@ export function HistoryView(): ReactNode {
     <div className='dsm-page'>
       <div className='dsm-card dsm-card--flat'>
         <div className='dsm-row dsm-row--wrap' style={{ gap: 10 }}>
-          <span className='dsm-h2'>快照池</span>
-          <Tag tone='outline'>保留 {state.snapshotKeep} 个 · 已钉住 {pinned}</Tag>
+          <span className='dsm-h2'>本机副本快照</span>
+          <Tag tone='outline'>保留 {state.snapshotKeep} 个</Tag>
           <span className='dsm-spacer' />
-          <Stat value={<span className='dsm-num'>{nodes.length}</span>} label='节点' />
+          <Stat value={<span className='dsm-num'>{nodes.length}</span>} label='快照' />
           <Stat value={formatBytes(totalBytes)} label='占用' />
         </div>
-        <span className='dsm-caption'>快照是可回退的存档点；超过保留数会自动清理最旧的（钉住的除外）</span>
+        <span className='dsm-caption'>快照是本机分身的副本存档点，可回退到所选时间点；超过保留数会自动清理最旧的</span>
         <div className='dsm-legend' style={{ marginTop: 10 }}>
           {TRIGGERS.map((trigger) => (
             <span className='dsm-legend-item' key={trigger}>
@@ -99,6 +100,15 @@ export function HistoryView(): ReactNode {
         </div>
       </div>
 
+      {rollbackNote === '' ? null : (
+        <div className='dsm-card dsm-card--flat'>
+          <div className='dsm-row dsm-row--wrap' style={{ gap: 8 }}>
+            <Tag tone='warn'>待重启</Tag>
+            <span className='dsm-caption'>{rollbackNote}</span>
+          </div>
+        </div>
+      )}
+
       {state.status === 'loading' && nodes.length === 0 ? (
         <div className='dsm-stack'>
           <CardSkeleton rows={2} />
@@ -107,8 +117,8 @@ export function HistoryView(): ReactNode {
       ) : nodes.length === 0 ? (
         <EmptyState
           icon='🕒'
-          title='还没有任何快照'
-          hint='手动保存一次，或者等它空闲/关机时自动落盘，这里就会出现第一个节点。'
+          title='还没有任何本机快照'
+          hint='手动保存一次，或者等它空闲/关机时自动保存，这里就会出现第一份本机副本快照。'
         />
       ) : (
         <div className='dsm-timeline'>
@@ -117,7 +127,6 @@ export function HistoryView(): ReactNode {
               className='dsm-node'
               key={node.snapshotId}
               data-latest={index === 0}
-              data-pinned={node.pinned}
               style={{ ['--dsm-node-color' as string]: triggerColor(node.trigger) }}
             >
               <div className='dsm-card dsm-node-card'>
@@ -127,7 +136,6 @@ export function HistoryView(): ReactNode {
                     {formatRelative(node.createdAt)}
                   </span>
                   <span className='dsm-muted'>{node.device}</span>
-                  {node.pinned ? <Tag tone='ok'>已钉住</Tag> : null}
                   <span className='dsm-spacer' />
                 </div>
 
@@ -141,35 +149,13 @@ export function HistoryView(): ReactNode {
                   <span className='dsm-num'>{node.files} 个文件</span>
                   <span className='dsm-muted'>·</span>
                   <span className='dsm-num'>{formatBytes(node.bytes)}</span>
-                  {node.commit === undefined || node.commit === null || node.commit === '' ? null : (
-                    <>
-                      <span className='dsm-muted'>·</span>
-                      <span className='dsm-mono'>{shortId(node.commit)}</span>
-                    </>
-                  )}
-                  {node.tag === undefined || node.tag === null || node.tag === '' ? null : (
-                    <>
-                      <span className='dsm-muted'>·</span>
-                      <Tag tone='outline'>{node.tag}</Tag>
-                    </>
-                  )}
                   <span className='dsm-spacer' />
-                  <button
-                    type='button'
-                    className='dsm-btn dsm-btn--sm dsm-btn--ghost'
-                    onClick={() => {
-                      void togglePin(node)
-                    }}
-                    title={node.pinned ? '取消钉住：它重新参与自动清理' : '钉住：自动清理时会保留这个存档'}
-                  >
-                    {node.pinned ? '取消钉住' : '钉住'}
-                  </button>
                   <button
                     type='button'
                     className='dsm-btn dsm-btn--sm'
                     onClick={() => setPendingRollback(node)}
                     disabled={index === 0}
-                    title={index === 0 ? '已经是最新节点' : '把工作区回退到这个节点'}
+                    title={index === 0 ? '已经是最新的快照' : '把本机资料回退到这个时间点'}
                   >
                     回退到此
                   </button>
@@ -206,9 +192,9 @@ export function HistoryView(): ReactNode {
         >
           <div className='dsm-stack' style={{ gap: 10 }}>
             <p>
-              工作区会被拉到 <span className='dsm-mono'>{shortId(pendingRollback.snapshotId)}</span>
-              （{formatDateTime(pendingRollback.createdAt)}）的状态。回退前会先自动打一个
-              “回退前保护”节点，所以这一步不会丢东西。
+              本机资料会回到 <span className='dsm-mono'>{shortId(pendingRollback.snapshotId)}</span>
+              （{formatDateTime(pendingRollback.createdAt)}）时的状态。回退前会自动保存一份
+              “回退前保护”快照，当前资料不会丢；回退后需要重启 DSH，派生库会清理并从旧副本重建到这个时间点。
             </p>
             <div className='dsm-quote'>{pendingRollback.summary}</div>
           </div>

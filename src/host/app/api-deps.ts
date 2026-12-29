@@ -65,16 +65,13 @@ export function createApiDeps(input: ApiDepsInput): MemoriesApiDeps {
     connection: lookupService(host, 'connection') as ConnectionLike | undefined,
     saveNow: async () => {
       const result = (await snapshotNow('manual')) as
-        | {
-            manifest?: { snapshotId: string }
-            commit?: string
-          }
+        | { manifest?: { snapshotId: string } }
         | undefined
       const snapshotId = result?.manifest?.snapshotId
       if (!snapshotId) {
         throw new SnapshotError('snapshot-failed', '手动保存未生成快照（manual 触发开关已关闭、恢复未就绪或引擎失败）')
       }
-      return { snapshotId, commit: result?.commit }
+      return { snapshotId }
     },
     readSettings,
     updateSettings,
@@ -82,10 +79,6 @@ export function createApiDeps(input: ApiDepsInput): MemoriesApiDeps {
       runDoctor({
         root,
         keep: config.snapshot.keep,
-        authorName: config.repo.authorName,
-        authorEmail: config.repo.authorEmail,
-        deviceId: runtime.deviceId,
-        timeoutMs: config.repo.timeoutMs,
       }),
     pitfalls: () => runtime.pitfalls,
     skills: () => runtime.skills,

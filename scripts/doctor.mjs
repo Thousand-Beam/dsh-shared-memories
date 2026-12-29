@@ -3,13 +3,12 @@
  * dsh-shared-memories — doctor 自检（scripts/doctor.mjs）
  * ---------------------------------------------------------------------------
  * 一条命令把插件环境的健康检查跑全，用于「插件坏了 / 恢复不起来了」时快速定位。
- * 检查项对应历次真机事故：git 身份缺失（快照静默失败）、快照目录堆积（拖死 agent）、
- * core.autocrlf（sha256 误判）。
+ * 检查项：Node 运行时、数据根权限、本地副本快照完整性/数量、journal 体积、派生库孤儿水位。
  *
  * 用法：
  *   node scripts/doctor.mjs                  # 检查默认数据根 ~/.dsh/shared-memories
  *   node scripts/doctor.mjs --root <path>    # 指定数据根
- *   node scripts/doctor.mjs --keep 5         # 快照保留数（默认 5）
+ *   node scripts/doctor.mjs --keep 3         # 快照保留数（默认 3）
  *   node scripts/doctor.mjs --json           # 输出原始 JSON（给脚本/控制台用）
  *
  * 依赖 lib/ 构建产物（跑的是编译后的 JS）：
@@ -26,7 +25,7 @@ const flag = (name) => {
   return i === -1 ? undefined : argv[i + 1]
 }
 const root = expandPath(flag('root') ?? '~/.dsh/shared-memories')
-const keep = Number(flag('keep') ?? 5)
+const keep = Number(flag('keep') ?? 3)
 const JSON_OUT = argv.includes('--json')
 
 function expandPath(path) {
@@ -64,9 +63,7 @@ async function main() {
   process.stdout.write(`\n${bold('dsh-shared-memories doctor')}\n`)
   process.stdout.write(`${dim('数据根')}   ${env.dataRoot}\n`)
   process.stdout.write(`${dim('Node')}     ${env.node}\n`)
-  process.stdout.write(`${dim('Git')}      ${env.git}\n`)
-  process.stdout.write(`${dim('快照目录')} ${env.snapshots}\n`)
-  process.stdout.write(`${dim('commit')}   ${env.commits}\n`)
+  process.stdout.write(`${dim('本地快照')} ${env.snapshots} 个 / ${(env.snapshotBytes / 1024 / 1024).toFixed(1)} MB\n`)
   process.stdout.write(`${dim('journal')}  ${(env.journalBytes / 1024 / 1024).toFixed(1)} MB\n`)
 
   process.stdout.write('\n')
